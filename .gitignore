@@ -1,0 +1,5 @@
+node_modules/
+dist/
+test-results/
+# Synced by `npm run sync-assets` (MediaPipe wasm + hand model binaries).
+src/public/mediapipe/

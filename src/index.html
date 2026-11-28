@@ -1,0 +1,25 @@
+<!doctype html>
+<!--
+  Copyright (C) 2026 Marty Mongan <marty.mongan@gmail.com>
+  SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hand Tracking</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <canvas id="renderCanvas"></canvas>
+    <div id="hud">
+      <button id="cameraToggle" type="button">Start camera</button>
+      <span id="trackingStatus"
+        >Camera off. Tracking runs entirely in your browser; video never
+        leaves this device.</span
+      >
+    </div>
+    <video id="cameraPreview" playsinline muted></video>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
