@@ -60,7 +60,11 @@ export class HornAlignmentLine {
       return;
     }
     this.axis.scaleInPlace(1 / axisLength);
-    landmarkToWorld(mouth ?? horn.mouth, aspect, this.mouthWorld);
+    // A palm-anchored horn may be away from the lips; its own anchor (the
+    // detected mouthpiece end) starts the line then.
+    landmarkToWorld(
+      horn.anchor === 'mouth' ? (mouth ?? horn.mouth) : horn.mouth,
+      aspect, this.mouthWorld);
     this.mouthWorld.z = 0;
     landmarkToWorld(palm, aspect, this.palmWorld);
     this.palmWorld.z = 0;

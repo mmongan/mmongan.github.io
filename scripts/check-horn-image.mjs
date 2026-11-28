@@ -158,6 +158,28 @@ const bellOnly = get('detectHorn')(bellOnlyFrame, fullRegion, grip.x, grip.y, 2,
 assert.ok(bellOnly && bellOnly.held === false,
   'A pipe that stops at the palm instead of running on to the mouth is not held');
 
+// Pipe detection STARTING FROM THE LEFT PALM (no mouth anchor): the metal's
+// principal axis gives the pipe, it must continue both ways from the palm,
+// and the disc end is the bell — the streaky end is the mouthpiece.
+const fromGrip = get('analyzeHornFromGrip')(hornFrame, fullRegion, palmOnPipe.x, palmOnPipe.y);
+assert.ok(fromGrip, 'The pipe is found starting from the palm alone');
+assert.ok(fromGrip.axisX * direction.x + fromGrip.axisY * direction.y > 0.99,
+  'The palm-anchored axis points at the bell end');
+assert.ok(Math.hypot(fromGrip.bellCenterX - bell.x, fromGrip.bellCenterY - bell.y) < 5,
+  'The bell circle is found from the palm');
+assert.ok(fromGrip.frontLength > 40 && fromGrip.frontLength < 56,
+  'Front reach spans palm to bell end');
+assert.ok(fromGrip.backLength > 50 && fromGrip.backLength < 62,
+  'Back reach spans palm to the mouthpiece end');
+const gripDetect = get('detectHornFromGrip')(hornFrame, fullRegion, palmOnPipe.x, palmOnPipe.y);
+assert.ok(gripDetect && gripDetect.held === true && gripDetect.metal === 'brass',
+  'A palm-anchored hit is held by construction and keeps its metal');
+assert.equal(get('analyzeHornFromGrip')(bellOnlyFrame, fullRegion, palmOnPipe.x, palmOnPipe.y),
+  null, 'Palm-anchored detection also demands pipe both ways from the palm');
+assert.equal(get('analyzeHornFromGrip')(
+  makeFrame((x, y) => inPipe(x, y) && !inBell(x, y)), fullRegion, palmOnPipe.x, palmOnPipe.y),
+null, 'A pipe with no bell at either end is not a palm-held horn');
+
 // An angled bell foreshortens into an ellipse; the shape model accepts it
 // (major axis across the pipe), while a bare pipe end still fails.
 const inEllipse = (x, y) => {

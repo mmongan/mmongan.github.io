@@ -47,6 +47,7 @@ const horn = {
   metal: 'brass',
   facing: 'right',
   held: true,
+  anchor: 'mouth',
   timestampMs: 0,
 };
 const update = (hornValue, mouthValue, palmValue) => {
@@ -87,6 +88,13 @@ update(null, mouth, { x: 0, y: 0.1, z: 0 });
 assert.ok(!line.isEnabled(), 'No detected horn, no line');
 update(horn, null, { x: 0, y: 0.1, z: 0 });
 assert.ok(line.isEnabled(), "The estimate's sampled mouth stands in when the face drops");
+
+// A palm-anchored horn starts the line at its detected mouthpiece end, even
+// when live lips are elsewhere.
+update({ ...horn, anchor: 'palm' }, { x: 0.2, y: -0.3, z: 0 }, { x: 0, y: 0.1, z: 0 });
+assert.ok(line.isEnabled() &&
+  Math.abs(point('alignment.points[0][0].x') - -2.8) < 1e-9,
+  "A palm-anchored horn's line starts at the detected mouthpiece end");
 
 scene.dispose();
 engine.dispose();

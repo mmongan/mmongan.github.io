@@ -118,6 +118,187 @@ export function detectHorn(
   return (grip ? attempt(grip) : null) ?? attempt(null);
 }
 
+// Pipe detection STARTING FROM THE LEFT PALM, for when there is no mouth
+// anchor (face lost, or the horn held away from the lips). The palm grips
+// the valve block, so the pipe is found around it: the metal's principal
+// axis gives the pipe direction, the metal must continue BOTH ways from the
+// palm, and the end that reads as a disc/ellipse is the bell — the other end
+// is the mouthpiece. Results are palm-anchored: frontLength is palm-to-bell
+// reach and backLength palm-to-mouthpiece reach. Tried per metal like
+// detectHorn; a palm-anchored hit is by construction held.
+export function detectHornFromGrip(
+  sample: HornImageSample,
+  region: PixelRegion,
+  gripX: number,
+  gripY: number,
+  stride = 2,
+): (HornImageResult & { metal: HornMetal; held: boolean }) | null {
+  const brass = analyzeHornFromGrip(sample, region, gripX, gripY, stride, isBrassPixel);
+  const silver = analyzeHornFromGrip(sample, region, gripX, gripY, stride, isSilverPixel);
+  if (brass && (!silver || brass.pixelCount >= silver.pixelCount)) {
+    return { ...brass, metal: 'brass', held: true };
+  }
+  if (silver) return { ...silver, metal: 'silver', held: true };
+  return null;
+}
+
+export function analyzeHornFromGrip(
+  sample: HornImageSample,
+  region: PixelRegion,
+  gripX: number,
+  gripY: number,
+  stride = 2,
+  isMetalPixel: MetalPixelTest = isBrassPixel,
+): HornImageResult | null {
+  const minX = Math.max(0, Math.floor(region.minX));
+  const minY = Math.max(0, Math.floor(region.minY));
+  const maxX = Math.min(sample.width, Math.ceil(region.maxX));
+  const maxY = Math.min(sample.height, Math.ceil(region.maxY));
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let y = minY; y < maxY; y += stride) {
+    for (let x = minX; x < maxX; x += stride) {
+      const offset = (y * sample.width + x) * 4;
+      if (isMetalPixel(sample.data[offset] ?? 0,
+        sample.data[offset + 1] ?? 0, sample.data[offset + 2] ?? 0)) {
+        xs.push(x);
+        ys.push(y);
+      }
+    }
+  }
+  const count = xs.length;
+  const area = stride * stride;
+  if (count * area < MIN_BRASS_PIXELS) return null;
+
+  // The pipe direction: the principal axis of the metal mass.
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < count; i++) {
+    sumX += xs[i] ?? 0;
+    sumY += ys[i] ?? 0;
+  }
+  const meanX = sumX / count;
+  const meanY = sumY / count;
+  let xx = 0;
+  let yy = 0;
+  let xy = 0;
+  for (let i = 0; i < count; i++) {
+    const dx = (xs[i] ?? 0) - meanX;
+    const dy = (ys[i] ?? 0) - meanY;
+    xx += dx * dx;
+    yy += dy * dy;
+    xy += dx * dy;
+  }
+  const angle = 0.5 * Math.atan2(2 * xy, xx - yy);
+  let axisX = Math.cos(angle);
+  let axisY = Math.sin(angle);
+
+  // The pipe must continue BOTH ways from the palm — toward the bell and
+  // toward the mouthpiece — inside a corridor around the axis through the
+  // grip. A metal mass that stops at the palm is not a horn in the hand.
+  let extentForward = 0;
+  let extentBackward = 0;
+  for (let i = 0; i < count; i++) {
+    const along = ((xs[i] ?? 0) - gripX) * axisX + ((ys[i] ?? 0) - gripY) * axisY;
+    extentForward = Math.max(extentForward, along);
+    extentBackward = Math.max(extentBackward, -along);
+  }
+  const span = extentForward + extentBackward;
+  if (span < 1e-6) return null;
+  const corridor = Math.max(6, span * 0.3);
+  const clearance = span * GRIP_CLEARANCE;
+  let forwardCount = 0;
+  let backwardCount = 0;
+  for (let i = 0; i < count; i++) {
+    const dx = (xs[i] ?? 0) - gripX;
+    const dy = (ys[i] ?? 0) - gripY;
+    const along = dx * axisX + dy * axisY;
+    const across = Math.abs(-dx * axisY + dy * axisX);
+    if (across > corridor) continue;
+    if (along > clearance) forwardCount++;
+    if (along < -clearance) backwardCount++;
+  }
+  if (forwardCount * area < MIN_GRIP_PIPE_PIXELS ||
+    backwardCount * area < MIN_GRIP_PIPE_PIXELS) return null;
+
+  // Follow each way to its end band: the end that reads as a disc (or the
+  // ellipse of an angled bell) is the bell; the mouthpiece end is a streak.
+  const endBand = (sign: 1 | -1) => {
+    const extent = sign > 0 ? extentForward : extentBackward;
+    let cx = 0;
+    let cy = 0;
+    let bandCount = 0;
+    for (let i = 0; i < count; i++) {
+      const dx = (xs[i] ?? 0) - gripX;
+      const dy = (ys[i] ?? 0) - gripY;
+      const along = (dx * axisX + dy * axisY) * sign;
+      const across = Math.abs(-dx * axisY + dy * axisX);
+      if (across > corridor || along < extent * BELL_BAND) continue;
+      cx += xs[i] ?? 0;
+      cy += ys[i] ?? 0;
+      bandCount++;
+    }
+    if (bandCount === 0) return null;
+    cx /= bandCount;
+    cy /= bandCount;
+    let bxx = 0;
+    let byy = 0;
+    let bxy = 0;
+    let radial = 0;
+    for (let i = 0; i < count; i++) {
+      const dx = (xs[i] ?? 0) - gripX;
+      const dy = (ys[i] ?? 0) - gripY;
+      const along = (dx * axisX + dy * axisY) * sign;
+      const across = Math.abs(-dx * axisY + dy * axisX);
+      if (across > corridor || along < extent * BELL_BAND) continue;
+      const ex = (xs[i] ?? 0) - cx;
+      const ey = (ys[i] ?? 0) - cy;
+      bxx += ex * ex;
+      byy += ey * ey;
+      bxy += ex * ey;
+      radial += ex * ex + ey * ey;
+    }
+    const trace = bxx + byy;
+    const det = bxx * byy - bxy * bxy;
+    const disc = Math.sqrt(Math.max(0, trace * trace / 4 - det));
+    const major = trace / 2 + disc;
+    const minor = Math.max(1e-6, trace / 2 - disc);
+    return {
+      centerX: cx,
+      centerY: cy,
+      count: bandCount,
+      isBell: bandCount * area >= MIN_BELL_PIXELS && major / minor <= MAX_BELL_ECCENTRICITY,
+      radius: Math.sqrt((2 * radial) / bandCount),
+    };
+  };
+  const forward = endBand(1);
+  const backward = endBand(-1);
+  if (!forward || !backward) return null;
+  const forwardIsBell = forward.isBell && (!backward.isBell || forward.radius >= backward.radius);
+  const backwardIsBell = backward.isBell && !forwardIsBell;
+  if (!forwardIsBell && !backwardIsBell) return null;
+  const bell = forwardIsBell ? forward : backward;
+  if (backwardIsBell) {
+    axisX = -axisX;
+    axisY = -axisY;
+  }
+  const bellReach = forwardIsBell ? extentForward : extentBackward;
+  const mouthReach = forwardIsBell ? extentBackward : extentForward;
+  // A bell sitting on the palm has no pipe.
+  if (bellReach < bell.radius + 4) return null;
+
+  return {
+    bellCenterX: bell.centerX,
+    bellCenterY: bell.centerY,
+    bellRadius: bell.radius,
+    axisX,
+    axisY,
+    frontLength: bellReach,
+    backLength: mouthReach,
+    pixelCount: count,
+  };
+}
+
 export function analyzeHornImage(
   sample: HornImageSample,
   region: PixelRegion,

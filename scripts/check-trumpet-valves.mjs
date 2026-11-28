@@ -50,6 +50,8 @@ const makeHorn = (mouth, axis, overrides = {}) => ({
   mouth,
   metal: 'brass',
   facing: axis.x >= 0 ? 'right' : 'left',
+  held: false,
+  anchor: 'mouth',
   timestampMs: 0,
   ...overrides,
 });
@@ -118,6 +120,14 @@ assert.ok(Math.abs(Math.abs(button1.position.x) - (0.25 + 0.26 + 0.035)) < 1e-6 
   'Valve travel runs perpendicular to the pipe at any orientation');
 assert.ok(Math.abs(mouthpiece.position.y - mouthpiece.scaling.y / 2 - -1.4) < 1e-6,
   'The mouthpiece rides the mouth for a vertical horn too');
+
+// A palm-anchored horn (face lost, or held away from the lips) seats on its
+// own detected mouthpiece end — the live lips do not drag it.
+update(makeHorn(mouthRight, { x: 1, y: 0 }, { anchor: 'palm', held: true }),
+  { x: 0.2, y: -0.3, z: 0 });
+assert.ok(Math.abs(mouthpiece.position.x - mouthpiece.scaling.y / 2 - -2.8) < 1e-6 &&
+  Math.abs(mouthpiece.position.y - 0.7) < 1e-6,
+  'A palm-anchored horn seats on its detected mouthpiece end, not the live lips');
 
 // The body wears the detected finish.
 assert.ok(flare.material.diffuseColor.r > flare.material.diffuseColor.b,

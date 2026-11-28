@@ -160,8 +160,12 @@ export class TrumpetValves {
     const total = horn.mouthToRim * VIEW_HEIGHT;
     if (axisLength < 1e-6 || total < 0.5) return false;
     this.forward.scaleInPlace(1 / axisLength);
-    // The live mouth is fresher than the estimate's sampled one.
-    landmarkToWorld(mouth ?? horn.mouth, aspect, this.mouthWorld);
+    // The live mouth is fresher than the estimate's sampled one — but only
+    // for a mouth-anchored estimate: a palm-anchored horn may be held away
+    // from the lips, and its anchor is the detected mouthpiece end.
+    landmarkToWorld(
+      horn.anchor === 'mouth' ? (mouth ?? horn.mouth) : horn.mouth,
+      aspect, this.mouthWorld);
     this.mouthWorld.z = 0;
     const unit = total / HORN_TOTAL_UNITS;
     this.blockCenter.copyFrom(this.mouthWorld);

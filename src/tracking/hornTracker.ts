@@ -16,7 +16,13 @@
 import type { ScenePoint } from './bodyPose';
 import { toScenePoint } from './bodyPose';
 import type { HornFacing, HornMetal } from './hornImageAnalysis';
-import { detectHorn, hornFacing } from './hornImageAnalysis';
+import { detectHorn, detectHornFromGrip, hornFacing } from './hornImageAnalysis';
+
+// Which detection produced the estimate: the mouth-anchored shape model, or
+// the pipe detection starting from the left palm (face lost, or the horn
+// held away from the lips — then `mouth` is the detected mouthpiece END, not
+// the player's lips).
+export type HornAnchor = 'mouth' | 'palm';
 
 export interface HornEstimate {
   // Bell centre in the normalized scene convention used by hand landmarks.
@@ -37,6 +43,9 @@ export interface HornEstimate {
   // True when the shape model confirmed the horn in the tracked LEFT palm:
   // the lead pipe runs mouth → palm → bell with the palm on the pipe.
   held: boolean;
+  // Which detection anchored this estimate; for 'palm', `mouth` is the
+  // detected mouthpiece end rather than the player's lips.
+  anchor: HornAnchor;
   // Video time of the last confirming sample.
   timestampMs: number;
 }
@@ -73,7 +82,7 @@ export class HornTracker {
   update(
     mouth: ScenePoint | null, leftPalm: ScenePoint | null, timestampMs: number,
   ): HornEstimate | null {
-    if (mouth && timestampMs - this.lastSampleMs >= SAMPLE_INTERVAL_MS) {
+    if ((mouth || leftPalm) && timestampMs - this.lastSampleMs >= SAMPLE_INTERVAL_MS) {
       this.sample(mouth, leftPalm, timestampMs);
     }
     if (this.estimate && timestampMs - this.estimate.timestampMs > HOLD_MS) {
@@ -82,7 +91,9 @@ export class HornTracker {
     return this.estimate;
   }
 
-  private sample(mouth: ScenePoint, leftPalm: ScenePoint | null, timestampMs: number): void {
+  private sample(
+    mouth: ScenePoint | null, leftPalm: ScenePoint | null, timestampMs: number,
+  ): void {
     const videoWidth = this.video.videoWidth;
     const videoHeight = this.video.videoHeight;
     if (!(videoWidth > 0) || !(videoHeight > 0)) return;
@@ -103,20 +114,44 @@ export class HornTracker {
     } catch {
       return; // The frame was not ready; try again next interval.
     }
-    // toScenePoint is its own inverse: it maps the scene-space mouth back to
+    // toScenePoint is its own inverse: it maps scene-space anchors back to
     // normalized image coordinates for the pixel search.
-    const mouthImage = toScenePoint(mouth);
-    const mouthX = mouthImage.x * width;
-    const mouthY = mouthImage.y * height;
+    const roi = (x: number, y: number) => ({
+      minX: x - ROI_HALF_WIDTH * width,
+      maxX: x + ROI_HALF_WIDTH * width,
+      minY: y - ROI_HALF_HEIGHT * height,
+      maxY: y + ROI_HALF_HEIGHT * height,
+    });
     const gripImage = leftPalm ? toScenePoint(leftPalm) : null;
-    const result = detectHorn(image, {
-      minX: mouthX - ROI_HALF_WIDTH * width,
-      maxX: mouthX + ROI_HALF_WIDTH * width,
-      minY: mouthY - ROI_HALF_HEIGHT * height,
-      maxY: mouthY + ROI_HALF_HEIGHT * height,
-    }, mouthX, mouthY, 2,
-    gripImage ? { x: gripImage.x * width, y: gripImage.y * height } : null);
+    const gripPx = gripImage
+      ? { x: gripImage.x * width, y: gripImage.y * height } : null;
+    let result = null;
+    let anchor: HornAnchor = 'mouth';
+    let anchorX = 0;
+    let anchorY = 0;
+    if (mouth) {
+      const mouthImage = toScenePoint(mouth);
+      anchorX = mouthImage.x * width;
+      anchorY = mouthImage.y * height;
+      result = detectHorn(image, roi(anchorX, anchorY), anchorX, anchorY, 2, gripPx);
+    }
+    // No mouth-anchored hit: detect the pipe starting from the left palm,
+    // and anchor the estimate at the detected mouthpiece END behind it.
+    if (!result && gripPx) {
+      const fromGrip = detectHornFromGrip(
+        image, roi(gripPx.x, gripPx.y), gripPx.x, gripPx.y);
+      if (fromGrip) {
+        result = fromGrip;
+        anchor = 'palm';
+        anchorX = gripPx.x - fromGrip.axisX * fromGrip.backLength;
+        anchorY = gripPx.y - fromGrip.axisY * fromGrip.backLength;
+      }
+    }
     if (!result) return;
+    // frontLength is anchor-to-rim: for a palm anchor the mouthpiece-end
+    // anchor sits backLength behind the palm, so the full span is the sum.
+    const mouthToRimPx = anchor === 'mouth'
+      ? result.frontLength : result.frontLength + result.backLength;
     // Pixel to scene: the mirror and the y-flip negate both components, and
     // the scene view maps pixels uniformly, so a pixel-space unit axis is
     // already a scene unit axis; lengths normalize by the image height.
@@ -126,11 +161,14 @@ export class HornTracker {
       }),
       axis: { x: -result.axisX, y: -result.axisY },
       bellRadius: result.bellRadius / height,
-      mouthToRim: result.frontLength / height,
-      mouth: { x: mouth.x, y: mouth.y, z: mouth.z },
+      mouthToRim: mouthToRimPx / height,
+      mouth: anchor === 'mouth' && mouth
+        ? { x: mouth.x, y: mouth.y, z: mouth.z }
+        : toScenePoint({ x: anchorX / width, y: anchorY / height, z: 0 }),
       metal: result.metal,
       facing: hornFacing(-result.axisX),
       held: result.held,
+      anchor,
       timestampMs,
     };
     const prior = this.estimate;
