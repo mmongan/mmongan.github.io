@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "check": "node scripts/check-hand-pose.mjs",
+    "check": "node scripts/check-body-pose.mjs && node scripts/check-horn-image.mjs && node scripts/check-trumpet-valves.mjs && node scripts/check-arm-visualization.mjs && node scripts/check-face-visualization.mjs && node scripts/check-horn-alignment-line.mjs",
     "sync-assets": "node scripts/sync-mediapipe-assets.mjs"
   },
   "dependencies": {

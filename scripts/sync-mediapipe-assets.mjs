@@ -12,9 +12,18 @@ import { fileURLToPath } from 'node:url';
 const wasmSource = fileURLToPath(
   new URL('../node_modules/@mediapipe/tasks-vision/wasm', import.meta.url));
 const outDir = fileURLToPath(new URL('../src/public/mediapipe', import.meta.url));
-const modelPath = `${outDir}/hand_landmarker.task`;
-const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/' +
-  'hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task';
+const MODELS = [
+  {
+    file: 'pose_landmarker_lite.task',
+    url: 'https://storage.googleapis.com/mediapipe-models/' +
+      'pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task',
+  },
+  {
+    file: 'blaze_face_short_range.tflite',
+    url: 'https://storage.googleapis.com/mediapipe-models/' +
+      'face_detector/blaze_face_short_range/float16/latest/blaze_face_short_range.tflite',
+  },
+];
 
 if (!existsSync(wasmSource)) {
   console.error('node_modules/@mediapipe/tasks-vision/wasm not found — run `npm install` first.');
@@ -24,15 +33,18 @@ mkdirSync(outDir, { recursive: true });
 cpSync(wasmSource, `${outDir}/wasm`, { recursive: true });
 console.log('Copied MediaPipe wasm runtime to src/public/mediapipe/wasm');
 
-if (existsSync(modelPath)) {
-  console.log('hand_landmarker.task already present; leaving it in place.');
-} else {
-  console.log(`Downloading hand landmark model from ${MODEL_URL} …`);
-  const response = await fetch(MODEL_URL);
+for (const { file, url } of MODELS) {
+  const path = `${outDir}/${file}`;
+  if (existsSync(path)) {
+    console.log(`${file} already present; leaving it in place.`);
+    continue;
+  }
+  console.log(`Downloading ${file} from ${url} …`);
+  const response = await fetch(url);
   if (!response.ok) {
     console.error(`Model download failed: HTTP ${response.status}`);
     process.exit(1);
   }
-  writeFileSync(modelPath, Buffer.from(await response.arrayBuffer()));
-  console.log('Saved src/public/mediapipe/hand_landmarker.task');
+  writeFileSync(path, Buffer.from(await response.arrayBuffer()));
+  console.log(`Saved src/public/mediapipe/${file}`);
 }
