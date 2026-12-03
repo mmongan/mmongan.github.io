@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Scene-space body types and the single place MediaPipe's image coordinates
-// are converted into them. There is deliberately NO full hand tracking in
-// this app — a playing grip wrapped around an instrument is exactly what
-// hand tracking loses — so each arm is tracked as three points: ELBOW,
-// WRIST, and PALM. MediaPipe image landmarks are normalized [0,1] with y
+// are converted into them. There is deliberately NO separate hand-tracking
+// model in this app — a playing grip wrapped around an instrument is
+// exactly what a hand tracker loses — so each arm is tracked from the body
+// pose alone: SHOULDER, ELBOW, WRIST, PALM, plus the THUMB, INDEX, and
+// PINKY finger points BlazePose itself provides. MediaPipe image landmarks are normalized [0,1] with y
 // DOWN and are NOT mirrored; the app shows a selfie view (the preview video
 // is mirrored in CSS), so the x mirror happens here, once. Scene space is x
 // right, y up, both centred in [-0.5, 0.5] across the mirrored camera view.
@@ -20,13 +21,24 @@ export interface ScenePoint {
 
 export type Side = 'left' | 'right';
 
-export const ARM_POINT_KEYS = ['elbow', 'wrist', 'palm'] as const;
+export const ARM_POINT_KEYS = [
+  'shoulder', 'elbow', 'wrist', 'palm', 'thumb', 'index', 'pinky',
+] as const;
 
 export interface ArmPose {
   side: Side;
+  shoulder: ScenePoint;
   elbow: ScenePoint;
   wrist: ScenePoint;
   palm: ScenePoint;
+  thumb: ScenePoint;
+  index: ScenePoint;
+  pinky: ScenePoint;
+  // The FULL tracked hand when the Hand Landmarker sees it: all 21 hand
+  // landmarks in scene convention (Hand Landmarker indexing), so the
+  // visualization can draw real fingers. Absent when only the body pose
+  // sees the hand (or while coasting).
+  hand?: ScenePoint[];
   timestampMs: number;
   // Set on poses predicted through a brief occlusion (see armCoasting.ts):
   // the tracker did not see this arm this frame. Consumers render these as
@@ -36,11 +48,12 @@ export interface ArmPose {
 
 // The detected face: BlazeFace's six keypoints in the same scene convention
 // as arm points — right eye, left eye, nose tip, mouth centre, right ear
-// tragion, left ear tragion — with the mouth centre doubling as the
-// trumpet's anchor.
+// tragion, left ear tragion.
 export const FACE_KEYPOINT_COUNT = 6;
 export const FACE_NOSE = 2;
 export const FACE_MOUTH = 3;
+export const FACE_RIGHT_EAR = 4;
+export const FACE_LEFT_EAR = 5;
 
 export interface FacePose {
   keypoints: ScenePoint[];
@@ -85,6 +98,58 @@ export class PointSmoother {
   }
 }
 
+// Holds a point STILL through tracker jitter: the stabilized point follows
+// the raw one on a slack rope — raw motion inside the slack radius does not
+// move it at all, and larger motion drags it with at most the slack as lag.
+// Hands gripping an instrument barely move, while their landmarks jitter
+// more than the real hands do; this pins them without the lag a heavy
+// exponential blend would add to real movement. The in-plane (x/y) rope and
+// the DEPTH rope are SEPARATE: BlazePose z is several times noisier than
+// x/y, and on a shared 3D rope the depth noise alone would consume the
+// whole slack budget and let planar jitter straight through. Depth gets its
+// own, wider slack. Timestamp-keyed with a gap reset, like the smoothers.
+export class PointStabilizer {
+  private previous: { point: ScenePoint; timestampMs: number } | null = null;
+  private depthSlack: number;
+
+  constructor(
+    private slack = 0.01,
+    depthSlack?: number,
+    private resetGapMs = 500,
+  ) {
+    this.depthSlack = depthSlack ?? slack * 3;
+  }
+
+  stabilize(point: ScenePoint, timestampMs: number): ScenePoint {
+    const last = this.previous;
+    let result = point;
+    if (last && timestampMs - last.timestampMs < this.resetGapMs) {
+      const dx = point.x - last.point.x;
+      const dy = point.y - last.point.y;
+      const planar = Math.hypot(dx, dy);
+      let x = last.point.x;
+      let y = last.point.y;
+      if (planar > this.slack) {
+        const pull = (planar - this.slack) / planar;
+        x += dx * pull;
+        y += dy * pull;
+      }
+      const dz = point.z - last.point.z;
+      let z = last.point.z;
+      if (Math.abs(dz) > this.depthSlack) {
+        z += dz - Math.sign(dz) * this.depthSlack;
+      }
+      result = { x, y, z };
+    }
+    this.previous = { point: result, timestampMs };
+    return result;
+  }
+
+  forget(): void {
+    this.previous = null;
+  }
+}
+
 // Per-side smoothing of a whole arm, with the same timestamp-keyed blend.
 export class ArmSmoother {
   private previous = new Map<Side, ArmPose>();
@@ -107,9 +172,13 @@ export class ArmSmoother {
       });
       result = {
         ...pose,
+        shoulder: blend(pose.shoulder, last.shoulder),
         elbow: blend(pose.elbow, last.elbow),
         wrist: blend(pose.wrist, last.wrist),
         palm: blend(pose.palm, last.palm),
+        thumb: blend(pose.thumb, last.thumb),
+        index: blend(pose.index, last.index),
+        pinky: blend(pose.pinky, last.pinky),
       };
     }
     this.previous.set(pose.side, result);

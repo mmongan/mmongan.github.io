@@ -12,25 +12,82 @@ import { engine, scene } from './scene/engine';
 import { runFrameStage } from './scene/frameStages';
 import { ArmVisualization } from './body/armVisualization';
 import { FaceVisualization } from './body/faceVisualization';
-import { HornAlignmentLine } from './body/hornAlignmentLine';
-import { TrumpetValves } from './body/trumpetValves';
+import { TrumpetVisualization } from './body/trumpetVisualization';
 import { BodyTracker } from './tracking/bodyTracker';
-import { HornTracker } from './tracking/hornTracker';
-import type { HornEstimate } from './tracking/hornTracker';
-import type { ArmPose, FacePose } from './tracking/bodyPose';
-import { cameraPreview, cameraToggle, trackingStatus } from './ui/dom';
+import { ValveBlockTracker } from './tracking/valveButtonTracker';
+import { PipeTracker } from './tracking/pipeTracker';
+import type { GripPose, PipeStationFit } from './body/trumpetVisualization';
+import type { ArmPose, FacePose, Side } from './tracking/bodyPose';
+import { PoseOverlay } from './ui/poseOverlay';
+import { ValveCaptureTool } from './ui/valveCapture';
+import {
+  cameraPreview, cameraToggle, captureSave, captureToggle, poseOverlayCanvas,
+  trackingStatus, valveStatus,
+} from './ui/dom';
 
 const camera = new FreeCamera('viewer', new Vector3(0, 0, -10), scene);
 camera.setTarget(Vector3.Zero());
 new HemisphericLight('sky', new Vector3(0, 1, 0), scene);
 scene.clearColor = new Color4(0.04, 0.05, 0.08, 1);
 
-let latestArms: ArmPose[] = [];
+// Lost tracking remembers its last position: arms and the face keep
+// rendering where they were last seen until tracking returns or the camera
+// stops. An arm no longer tracked ghosts like a coasted one.
+const rememberedArms = new Map<Side, ArmPose>();
+// The trumpet's grip: the LEFT hand holds a trumpet at its valve case
+// (the right hand's fingers ride the buttons), so the grip is the left
+// palm — with the hand's wrist/index/pinky carrying the PLANE of the palm
+// the horn's axis follows — remembered across brief losses.
+let rememberedGrip: GripPose | null = null;
 let latestFace: FacePose | null = null;
 const arms = new ArmVisualization(scene);
 const faceVisualization = new FaceVisualization(scene);
-const trumpetValves = new TrumpetValves(scene);
-const alignmentLine = new HornAlignmentLine(scene);
+const trumpetVisualization = new TrumpetVisualization(scene);
+const poseOverlay = new PoseOverlay(poseOverlayCanvas, cameraPreview);
+// Valve presses, tracked from the IMAGE as ONE WHOLE BLOCK (never single
+// valves — that is what the captured training images are for): the
+// fingertips of the valve hand rest on the caps, so the block's image
+// region — anchored on the drawn valve block — travels when pressed.
+const valveBlockTracker = new ValveBlockTracker();
+let valvePressed = false;
+// The instrument pipes, tracked from the IMAGE: cross-tube profiles at the
+// pipe stations find the real trumpet's tube and bell, and the drawn horn
+// bends and sizes itself to match.
+const pipeTracker = new PipeTracker();
+let pipeFit: PipeStationFit[] | null = null;
+// Valve images captured for LABELING: crops of the sampled button regions,
+// held in memory (surviving camera stop, so work is never lost) until the
+// user saves them as one ZIP with provisional labels. All on-device.
+const valveCapture = new ValveCaptureTool();
+
+function updateCaptureUi(): void {
+  const count = valveCapture.count;
+  captureToggle.textContent = valveCapture.recording
+    ? `Recording valve images… (${count})` : 'Record valve images';
+  captureToggle.classList.toggle('recording', valveCapture.recording);
+  captureSave.textContent = `Save ${count} captures`;
+  captureSave.disabled = count === 0;
+  document.body.classList.toggle('captures', count > 0);
+}
+
+captureToggle.addEventListener('click', () => {
+  valveCapture.recording = !valveCapture.recording;
+  updateCaptureUi();
+});
+captureSave.addEventListener('click', () => valveCapture.saveZip());
+updateCaptureUi();
+
+// Coasted arms are predictions for an arm obscured by the trumpet itself —
+// not trusted as grip anchors; the remembered grip holds instead.
+function leftGrip(arms: ArmPose[]): GripPose | null {
+  const left = arms.find(arm => arm.side === 'left' && !arm.coasted);
+  return left
+    ? {
+        palm: { ...left.palm }, wrist: { ...left.wrist },
+        index: { ...left.index }, pinky: { ...left.pinky },
+      }
+    : null;
+}
 
 function videoAspect(): number {
   return cameraPreview.videoWidth > 0
@@ -38,32 +95,18 @@ function videoAspect(): number {
     : 16 / 9;
 }
 
-const hornTracker = new HornTracker(cameraPreview);
-let hornEstimate: HornEstimate | null = null;
-let shownHornStatus = '';
-
 const tracker = new BodyTracker(cameraPreview, {
-  onFrame: (trackedArms, timestampMs, face) => {
-    latestArms = trackedArms;
-    latestFace = face;
-    // The horn anchors to the detected mouth; the tracked LEFT palm (a
-    // trumpet is held in the left hand) lets the shape model confirm the
-    // horn is actually in that palm. Coasted arms are predictions, not
-    // anchors.
-    const leftPalm = trackedArms.find(
-      arm => arm.side === 'left' && !arm.coasted)?.palm ?? null;
-    hornEstimate = hornTracker.update(face?.mouth ?? null, leftPalm, timestampMs);
-    // Live horn readout: finish, bell facing, and whether it is in hand.
-    const hornStatus = hornEstimate
-      ? `Tracking — ${hornEstimate.metal} trumpet, bell facing ${hornEstimate.facing}` +
-        `${hornEstimate.held ? ', held in the left hand' : ''}.`
-      : '';
-    if (hornStatus !== shownHornStatus) {
-      shownHornStatus = hornStatus;
-      if (tracker.active) {
-        trackingStatus.textContent = hornStatus || 'Tracking. Video stays on this device.';
+  onFrame: (trackedArms, _timestampMs, face) => {
+    for (const arm of trackedArms) rememberedArms.set(arm.side, arm);
+    // A side absent from this frame holds its last pose as a ghost.
+    for (const [side, arm] of rememberedArms) {
+      if (!arm.coasted && !trackedArms.some(tracked => tracked.side === side)) {
+        rememberedArms.set(side, { ...arm, coasted: true });
       }
     }
+    if (face) latestFace = face;
+    const grip = leftGrip(trackedArms);
+    if (grip) rememberedGrip = grip;
   },
   onStatus: text => {
     trackingStatus.textContent = text;
@@ -85,11 +128,18 @@ function describeCameraError(error: unknown): string {
 }
 
 function clearTrackingState(): void {
-  hornTracker.reset();
-  hornEstimate = null;
+  trumpetVisualization.reset();
+  valveBlockTracker.reset();
+  valvePressed = false;
+  pipeTracker.reset();
+  pipeFit = null;
+  // Stopping the camera stops recording; the captures themselves are kept.
+  valveCapture.recording = false;
+  updateCaptureUi();
+  valveStatus.textContent = '';
   latestFace = null;
-  latestArms = [];
-  shownHornStatus = '';
+  rememberedArms.clear();
+  rememberedGrip = null;
 }
 
 cameraToggle.addEventListener('click', () => {
@@ -119,15 +169,51 @@ cameraToggle.addEventListener('click', () => {
 });
 
 engine.runRenderLoop(() => {
-  runFrameStage('arms', () => arms.update(latestArms, videoAspect()));
+  // BOTH arms are drawn (ghosted from memory while obscured or lost).
+  const rememberedPoses = [...rememberedArms.values()];
+  runFrameStage('arms', () => arms.update(rememberedPoses, videoAspect()));
   runFrameStage('face', () => faceVisualization.update(latestFace, videoAspect()));
-  runFrameStage('valves', () =>
-    trumpetValves.update(videoAspect(), hornEstimate, latestFace?.mouth ?? null));
-  // The playing line: mouth → right palm → bell, when all three align.
-  runFrameStage('alignment', () => alignmentLine.update(
-    hornEstimate,
-    latestFace?.mouth ?? null,
-    latestArms.find(arm => arm.side === 'right' && !arm.coasted)?.palm ?? null,
-    videoAspect()));
+  // The instrument pipes from the image: last frame's stations, sampled
+  // from the video — the trumpet then aligns with the real instrument.
+  runFrameStage('pipes', () => {
+    pipeFit = pipeTracker.update(
+      cameraPreview, trumpetVisualization.pipeStations(), performance.now());
+  });
+  // The trumpet the player holds: anchored on the tracked mouth and grip,
+  // held in place by the remembered anchors while tracking briefly drops,
+  // matched to the real instrument by the pipe fit. Press detection is
+  // block-level, so the one block state feeds every drawn cap — LAST
+  // frame's press, a cosmetic frame of cap lag, so that the valves stage
+  // below can sample THIS frame's freshly placed block region and track a
+  // moving horn without trailing it.
+  runFrameStage('trumpet', () => trumpetVisualization.update(
+    latestFace?.mouth ?? null, rememberedGrip, latestFace,
+    [valvePressed, valvePressed, valvePressed], videoAspect(), pipeFit));
+  // The valve block press from the image: THIS frame's block region, just
+  // placed by the trumpet stage, sampled from the video.
+  runFrameStage('valves', () => {
+    valvePressed = valveBlockTracker.update(
+      cameraPreview, trumpetVisualization.valveBlockRegion(), performance.now());
+    const { seen, shiftSpans } = valveBlockTracker.diagnostics;
+    valveStatus.textContent = seen
+      ? `Valves ${valvePressed ? '●' : '○'} · ${shiftSpans.toFixed(2)}`
+      : 'Valve block not in view';
+  });
+  // Valve-block images for labeling: while recording, crop the whole
+  // sampled block on a throttle, provisionally labeled by the detector.
+  runFrameStage('capture', () => {
+    if (!valveCapture.recording) return;
+    valveCapture.update(
+      cameraPreview, trumpetVisualization.valveBlockRegion(),
+      valvePressed, valveBlockTracker.diagnostics.shiftSpans, performance.now());
+    updateCaptureUi();
+  });
+  // The preview shows the detection area — a box around every tracked
+  // point — the valve block (a gold box where the whole block is sampled,
+  // filled while pressed), and the pipe stations (fainter gold).
+  runFrameStage('overlay', () => poseOverlay.update(
+    rememberedPoses, latestFace,
+    trumpetVisualization.valveBlockRegion(), valvePressed,
+    trumpetVisualization.pipeStations()));
   runFrameStage('render', () => scene.render());
 });

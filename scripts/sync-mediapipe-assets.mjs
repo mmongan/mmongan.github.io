@@ -23,6 +23,11 @@ const MODELS = [
     url: 'https://storage.googleapis.com/mediapipe-models/' +
       'face_detector/blaze_face_short_range/float16/latest/blaze_face_short_range.tflite',
   },
+  {
+    file: 'hand_landmarker.task',
+    url: 'https://storage.googleapis.com/mediapipe-models/' +
+      'hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task',
+  },
 ];
 
 if (!existsSync(wasmSource)) {

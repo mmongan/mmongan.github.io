@@ -53,9 +53,13 @@ export class ArmCoaster {
       const gap = last ? arm.timestampMs - last.pose.timestampMs : Infinity;
       const trusted = last && gap > 0 && gap < VELOCITY_GAP_MS;
       const velocities = {
+        shoulder: trusted ? pointVelocity(arm.shoulder, last.pose.shoulder, gap) : ZERO,
         elbow: trusted ? pointVelocity(arm.elbow, last.pose.elbow, gap) : ZERO,
         wrist: trusted ? pointVelocity(arm.wrist, last.pose.wrist, gap) : ZERO,
         palm: trusted ? pointVelocity(arm.palm, last.pose.palm, gap) : ZERO,
+        thumb: trusted ? pointVelocity(arm.thumb, last.pose.thumb, gap) : ZERO,
+        index: trusted ? pointVelocity(arm.index, last.pose.index, gap) : ZERO,
+        pinky: trusted ? pointVelocity(arm.pinky, last.pose.pinky, gap) : ZERO,
       };
       this.states.set(arm.side, { pose: arm, velocities });
       result.push(arm);
@@ -77,9 +81,13 @@ export class ArmCoaster {
       });
       result.push({
         side,
+        shoulder: predict('shoulder'),
         elbow: predict('elbow'),
         wrist: predict('wrist'),
         palm: predict('palm'),
+        thumb: predict('thumb'),
+        index: predict('index'),
+        pinky: predict('pinky'),
         timestampMs,
         coasted: true,
       });

@@ -54,6 +54,51 @@ body {
   font-size: 0.9rem;
 }
 
+/* Live valve readout (shown only while tracking): pressed dots and each
+   valve finger's extension ratio, so a dead press is diagnosable at sight. */
+#valveStatus {
+  display: none;
+  font-size: 0.9rem;
+  color: #ffc83d;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+body.tracking #valveStatus {
+  display: inline;
+}
+
+/* Valve image capture for labeling: record only while tracking; save stays
+   visible whenever captures are held in memory. */
+#captureToggle,
+#captureSave {
+  display: none;
+  padding: 6px 10px;
+  border: 1px solid rgba(217, 164, 65, 0.6);
+  border-radius: 6px;
+  background: transparent;
+  color: #ffc83d;
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+body.tracking #captureToggle,
+body.captures #captureSave {
+  display: inline-block;
+}
+
+#captureToggle.recording {
+  background: #d9a441;
+  color: #06282b;
+  font-weight: 600;
+}
+
+#captureSave:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* Mirrored selfie preview, shown only while tracking. */
 #cameraPreview {
   position: absolute;
@@ -67,5 +112,21 @@ body {
 }
 
 body.tracking #cameraPreview {
+  display: block;
+}
+
+/* The body-pose detection box, drawn over the preview's content box (inset
+   by its 1px border) and mirrored exactly with it. */
+#poseOverlay {
+  position: absolute;
+  right: 13px;
+  bottom: 13px;
+  width: 200px;
+  transform: scaleX(-1);
+  pointer-events: none;
+  display: none;
+}
+
+body.tracking #poseOverlay {
   display: block;
 }

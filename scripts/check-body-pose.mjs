@@ -43,9 +43,13 @@ assert.equal(pointSmoother.smooth({ x: 0, y: 0, z: 0 }, 80 + 600).x, 0,
 // The arm smoother blends all three points, per side.
 const makeArm = (x, timestampMs, side = 'right') => ({
   side,
+  shoulder: { x, y: -0.1, z: 0 },
   elbow: { x, y: 0, z: 0 },
   wrist: { x, y: 0.1, z: 0 },
   palm: { x, y: 0.2, z: 0 },
+  thumb: { x, y: 0.24, z: 0 },
+  index: { x, y: 0.26, z: 0 },
+  pinky: { x, y: 0.22, z: 0 },
   timestampMs,
 });
 const armSmoother = new (get('ArmSmoother'))(60, 500);
@@ -53,12 +57,38 @@ assert.equal(armSmoother.smooth(makeArm(0, 0)).palm.x, 0,
   'The first arm frame passes through unsmoothed');
 const blended = armSmoother.smooth(makeArm(1, 100));
 const alpha = 1 - Math.exp(-100 / 60);
-assert.ok(Math.abs(blended.elbow.x - alpha) < 1e-12 &&
-  Math.abs(blended.wrist.x - alpha) < 1e-12 && Math.abs(blended.palm.x - alpha) < 1e-12,
-  'Elbow, wrist, and palm smooth together by the timestamp gap');
+assert.ok(Math.abs(blended.shoulder.x - alpha) < 1e-12 &&
+  Math.abs(blended.elbow.x - alpha) < 1e-12 &&
+  Math.abs(blended.wrist.x - alpha) < 1e-12 && Math.abs(blended.palm.x - alpha) < 1e-12 &&
+  Math.abs(blended.thumb.x - alpha) < 1e-12 && Math.abs(blended.index.x - alpha) < 1e-12 &&
+  Math.abs(blended.pinky.x - alpha) < 1e-12,
+  'Every arm point, fingers included, smooths by the timestamp gap');
 assert.ok(Math.abs(blended.wrist.y - 0.1) < 1e-12, 'Unchanged axes stay put');
 assert.equal(armSmoother.smooth(makeArm(1, 100 + 10, 'left')).palm.x, 1,
   'Each side smooths independently');
+
+// The point stabilizer holds a point STILL on a slack rope: jitter inside
+// the slack never moves it, larger motion drags it with the slack as lag,
+// and a long gap resets instead of dragging across it.
+const stabilizer = new (get('PointStabilizer'))(0.01, 0.03, 500);
+assert.equal(stabilizer.stabilize({ x: 0.5, y: 0.5, z: 0 }, 0).x, 0.5,
+  'The first point passes through unstabilized');
+let held = stabilizer.stabilize({ x: 0.505, y: 0.496, z: 0 }, 30);
+assert.ok(held.x === 0.5 && held.y === 0.5,
+  'Jitter inside the slack does not move the point at all');
+held = stabilizer.stabilize({ x: 0.55, y: 0.5, z: 0 }, 60);
+assert.ok(Math.abs(held.x - 0.54) < 1e-12 && held.y === 0.5,
+  'Real motion drags the point with exactly the slack as lag');
+// The DEPTH rope is separate and wider: z noise alone cannot consume the
+// planar slack, and big z jumps still drag with the depth slack as lag.
+held = stabilizer.stabilize({ x: 0.54, y: 0.5, z: 0.025 }, 90);
+assert.ok(held.x === 0.54 && held.z === 0,
+  'Depth jitter inside its own slack neither moves z nor eats the planar slack');
+held = stabilizer.stabilize({ x: 0.54, y: 0.5, z: 0.1 }, 120);
+assert.ok(Math.abs(held.z - 0.07) < 1e-12,
+  'Real depth motion drags z with the depth slack as lag');
+held = stabilizer.stabilize({ x: 0.8, y: 0.5, z: 0 }, 120 + 600);
+assert.equal(held.x, 0.8, 'A gap past the reset window snaps instead of dragging');
 
 // Occlusion coasting: a lost arm keeps a predicted pose — palm, wrist, and
 // elbow dead-reckon from the last tracked velocity with exponential decay —
@@ -73,7 +103,8 @@ assert.equal(coasted.length, 1);
 assert.equal(coasted[0].coasted, true, 'An obscured arm keeps a predicted pose');
 const driftAt = gapMs => 0.01 * 150 * (1 - Math.exp(-gapMs / 150));
 assert.ok(Math.abs(coasted[0].palm.x - (1 + driftAt(100))) < 1e-12 &&
-  Math.abs(coasted[0].elbow.x - (1 + driftAt(100))) < 1e-12,
+  Math.abs(coasted[0].elbow.x - (1 + driftAt(100))) < 1e-12 &&
+  Math.abs(coasted[0].shoulder.x - (1 + driftAt(100))) < 1e-12,
   'The palm (and the rest of the arm) dead-reckons with decaying velocity');
 coasted = coaster.apply([], 400);
 assert.ok(Math.abs(coasted[0].palm.x - (1 + driftAt(300))) < 1e-12,
@@ -91,6 +122,6 @@ assert.ok(!coasted[0].coasted && coasted[0].palm.x === 0.5,
   'A reappearing arm returns to plain tracked frames');
 
 console.log('Body pose checks passed: mirrored y-up self-inverse conversion, the ' +
-  'timestamp-keyed point and arm smoothers with gap reset and per-side state, and arm ' +
-  'occlusion coasting with bounded anchored dead-reckoning, window expiry, and velocity ' +
-  'rebasing.');
+  'timestamp-keyed point and arm smoothers with gap reset and per-side state, the ' +
+  'slack-rope point stabilizer, and arm occlusion coasting with bounded anchored ' +
+  'dead-reckoning, window expiry, and velocity rebasing.');
