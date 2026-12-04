@@ -1,11 +1,14 @@
 // Copyright (C) 2026 Marty Mongan <marty.mongan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Standalone check for the valve capture store: CRC-32 against the known
-// test vector, provisional-label CSV rows, a well-formed STORE-method ZIP
-// (local headers, central directory, end record, correct CRCs and offsets,
-// the labels CSV packed alongside the crops), the capture cap, and clear().
-// Pure synthetic bytes — no DOM, no video, no canvas.
+// Standalone check for the valve capture store: the finger-focused crop
+// geometry (anchored on the caps row, reaching against the press direction
+// over the buttons and fingertips, a thin tube strip, clamped, degenerate
+// null), CRC-32 against the known test vector, provisional-label CSV rows,
+// a well-formed STORE-method ZIP (local headers, central directory, end
+// record, correct CRCs and offsets, the labels CSV packed alongside the
+// crops), the capture cap, and clear(). Pure synthetic bytes — no DOM, no
+// video, no canvas.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -14,13 +17,55 @@ import vm from 'node:vm';
 
 const context = vm.createContext({});
 for (const module of [
-  '../src/tracking/valveButtonTracker.ts', // valveBlockRect for the wrapper
   '../src/ui/valveCapture.ts',
 ]) {
   const source = readFileSync(new URL(module, import.meta.url), 'utf8');
   vm.runInContext(stripTypeScriptTypes(source, { mode: 'transform' })
     .replace(/^import[\s\S]*?;\r?$/gm, '').replace(/export /g, ''), context);
 }
+
+// The finger-focused crop: anchored on the caps row (the block region's
+// center), it reaches CAPTURE_FINGER_SPANS AGAINST the press direction —
+// over the valve buttons and the fingertips resting on them — keeps only
+// CAPTURE_TUBE_SPANS past the caps toward the tube, and spans the block
+// plus CAPTURE_MARGIN_SPANS of context along the horn.
+const FINGER = vm.runInContext('CAPTURE_FINGER_SPANS', context);
+const TUBE = vm.runInContext('CAPTURE_TUBE_SPANS', context);
+const MARGIN = vm.runInContext('CAPTURE_MARGIN_SPANS', context);
+const rectOf = (region, width, height) => {
+  context.regionValue = region;
+  return vm.runInContext(`captureRect(regionValue, ${width}, ${height})`, context);
+};
+const blockRegion = {
+  center: { x: 0.1, y: 0.1, z: 0 }, // video (0.4, 0.4) → (256, 144): caps row
+  press: { x: 0, y: -1 },           // image-down: the fingers sit above
+  span: 0.2,
+  alongSpans: 1.1,
+};
+const spanPixels = 0.2 * 360;
+const capsY = 0.4 * 360;
+const down = rectOf(blockRegion, 640, 360);
+assert.ok(down, 'A press down the image crops');
+assert.ok(Math.abs(down.width - spanPixels * (1.1 + 2 * MARGIN)) <= 1,
+  'The crop spans the whole block plus the along-horn context');
+assert.ok(Math.abs(down.height - spanPixels * (FINGER + TUBE)) <= 1,
+  'The crop height is the finger reach plus the tube strip');
+assert.ok(Math.abs(down.left + down.width / 2 - 0.4 * 640) <= 1,
+  'The crop stays centred on the block along the horn');
+assert.ok(Math.abs(capsY - down.top - spanPixels * FINGER) <= 1,
+  'The crop reaches the finger allowance ABOVE the caps row (against the press)');
+assert.ok(Math.abs(down.top + down.height - capsY - spanPixels * TUBE) <= 1,
+  'Only the thin tube strip is kept below the caps row');
+const up = rectOf({ ...blockRegion, press: { x: 0, y: 1 } }, 640, 360);
+assert.ok(Math.abs(up.top + up.height - capsY - spanPixels * FINGER) <= 1,
+  'A press up the image puts the finger allowance BELOW the caps row');
+assert.equal(rectOf({ ...blockRegion, press: { x: 0, y: 0 } }, 640, 360), null,
+  'A degenerate press direction crops nothing');
+const nearEdge = rectOf(
+  { ...blockRegion, center: { x: 0.48, y: 0.48, z: 0 } }, 640, 360);
+assert.ok(nearEdge && nearEdge.left >= 0 && nearEdge.top >= 0 &&
+  nearEdge.left + nearEdge.width <= 640 && nearEdge.top + nearEdge.height <= 360,
+  'A crop near the frame edge clamps inside the frame');
 
 // CRC-32 matches the standard test vector, so the ZIP fields can be trusted
 // to the same implementation below.
@@ -106,7 +151,9 @@ assert.equal(full.add(tiny, meta(false)), false,
 store.clear();
 assert.equal(store.count, 0, 'clear() empties the store');
 
-console.log('Valve capture checks passed: CRC-32 verified against the standard vector, ' +
+console.log('Valve capture checks passed: the finger-focused crop (anchored on the caps ' +
+  'row, reaching against the press over the buttons and fingertips, a thin tube strip, ' +
+  'clamped, degenerate null), CRC-32 verified against the standard vector, ' +
   'one CSV row per whole-block image (block provisional label and geometry, no ' +
   'per-valve columns), a well-formed STORE ZIP (headers, central directory, end ' +
   'record, exact bytes and CRCs, labels.csv alongside the crops), the capture cap, ' +

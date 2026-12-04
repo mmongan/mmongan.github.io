@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // CAPTURES VALVE-BLOCK IMAGES FOR LABELING: while recording, ONE image per
-// burst of the WHOLE REGION OF ALL THE VALVES — exactly the block the press
-// detector reads (src/tracking/valveButtonTracker.ts `valveBlockRect`) plus
-// a context margin — is cropped from the camera on a throttle and kept IN
+// burst of the WHOLE REGION OF ALL THE VALVES, FOCUSED ON THE FINGERS AND
+// THE VALVE BUTTONS — anchored on the caps row like the press detector's
+// region, but reaching AGAINST the press direction over the buttons and the
+// fingertips resting on them, with only a thin strip kept past the caps
+// toward the tube — is cropped from the camera on a throttle and kept IN
 // MEMORY, tagged with the block detector's current reading (pressed and
 // travel; there is deliberately NO per-valve detection) as a PROVISIONAL
 // label to correct during annotation. "Save" packs everything into ONE
@@ -16,13 +18,20 @@
 // canvas, and the download anchor.
 
 import type { ValveBlockRegion } from '../body/trumpetVisualization';
-import { valveBlockRect } from '../tracking/valveButtonTracker';
+import type { RegionRect } from '../tracking/valveButtonTracker';
 
 // At most one capture (one whole-block image) per interval, and a memory
 // cap: crops are a few KB each, so the cap stays well under ~50 MB.
 export const CAPTURE_INTERVAL_MS = 250;
 export const MAX_CAPTURES = 6000;
-// Context kept around the sampled block, in ear spans.
+// The crop's reach from the caps row, in ear spans: AGAINST the press
+// direction it covers the valve buttons and the fingertips resting on them
+// (a fingertip and its first knuckle sit well within 0.7 spans of the
+// caps); toward the tube only a thin strip past a full pressed stroke
+// (~0.1 spans) is kept, so the images show fingers and buttons, not tube.
+export const CAPTURE_FINGER_SPANS = 0.7;
+export const CAPTURE_TUBE_SPANS = 0.25;
+// Context kept along the horn past the block's ends, in ear spans.
 export const CAPTURE_MARGIN_SPANS = 0.15;
 
 // Everything a labeler (or a training script) needs to trust one crop: the
@@ -37,6 +46,41 @@ export interface CaptureMeta {
   height: number;
   videoWidth: number;
   videoHeight: number;
+}
+
+// The finger-focused crop, pure: anchored on the caps row (the block
+// region's center), reaching CAPTURE_FINGER_SPANS against the press
+// direction — over the valve buttons and the fingertips on them — and
+// CAPTURE_TUBE_SPANS past the caps toward the tube, with
+// CAPTURE_MARGIN_SPANS of context along the horn (scene → image is
+// toScenePoint's own inverse, as in the press detector's own rect). Clamped
+// inside the frame; null when degenerate, too small, or off the frame.
+export function captureRect(
+  region: ValveBlockRegion, videoWidth: number, videoHeight: number,
+): RegionRect | null {
+  const spanPixels = region.span * videoHeight;
+  const pressX = -region.press.x * videoWidth;
+  const pressY = -region.press.y * videoHeight;
+  const pressLength = Math.hypot(pressX, pressY);
+  if (pressLength < 1e-6) return null;
+  const width = Math.round(
+    spanPixels * (region.alongSpans + 2 * CAPTURE_MARGIN_SPANS));
+  const height = Math.round(
+    spanPixels * (CAPTURE_FINGER_SPANS + CAPTURE_TUBE_SPANS));
+  if (width < 6 || height < 6) return null;
+  // The caps row sits off-centre: the crop's middle moves AGAINST the press
+  // direction by half the finger/tube imbalance.
+  const shift = spanPixels * (CAPTURE_FINGER_SPANS - CAPTURE_TUBE_SPANS) / 2;
+  const centerX =
+    (0.5 - region.center.x) * videoWidth - (pressX / pressLength) * shift;
+  const centerY =
+    (0.5 - region.center.y) * videoHeight - (pressY / pressLength) * shift;
+  const left = Math.round(
+    Math.max(0, Math.min(centerX - width / 2, videoWidth - width)));
+  const top = Math.round(
+    Math.max(0, Math.min(centerY - height / 2, videoHeight - height)));
+  if (left + width > videoWidth || top + height > videoHeight) return null;
+  return { left, top, width, height };
 }
 
 // Standard CRC-32 (the ZIP polynomial), table built once on demand.
@@ -172,7 +216,7 @@ export class ValveCaptureStore {
   }
 }
 
-// The DOM wrapper: crops each valve region off the live video into PNGs on
+// The DOM wrapper: crops the valve block off the live video into PNGs on
 // a throttle while recording, and downloads the store as one ZIP on save.
 export class ValveCaptureTool {
   private store = new ValveCaptureStore();
@@ -186,9 +230,9 @@ export class ValveCaptureTool {
   }
 
   // Called every render frame: captures ONE image per interval — the whole
-  // sampled valve block plus a context margin — on new video frames only,
-  // while recording. Returns whether the store filled up (recording should
-  // stop).
+  // block of valves, focused on the fingers and buttons — on new video
+  // frames only, while recording. Returns whether the store filled up
+  // (recording should stop).
   update(
     video: HTMLVideoElement, region: ValveBlockRegion | null,
     pressed: boolean, shiftSpans: number, timestampMs: number,
@@ -203,16 +247,8 @@ export class ValveCaptureTool {
     this.lastCaptureMs = timestampMs;
     const videoWidth = video.videoWidth;
     const videoHeight = video.videoHeight;
-    const rect = valveBlockRect(region, videoWidth, videoHeight);
-    if (!rect) return false;
-    const margin = Math.round(
-      region.span * videoHeight * CAPTURE_MARGIN_SPANS);
-    const left = Math.max(0, rect.left - margin);
-    const top = Math.max(0, rect.top - margin);
-    const right = Math.min(videoWidth, rect.left + rect.width + margin);
-    const bottom = Math.min(videoHeight, rect.top + rect.height + margin);
-    const crop = { left, top, width: right - left, height: bottom - top };
-    if (crop.width < 6 || crop.height < 6) return false;
+    const crop = captureRect(region, videoWidth, videoHeight);
+    if (!crop) return false;
     const bytes = this.cropPng(video, crop);
     if (!bytes) return false;
     const added = this.store.add(bytes, {

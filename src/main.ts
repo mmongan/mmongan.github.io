@@ -55,9 +55,10 @@ let valvePressed = false;
 // bends and sizes itself to match.
 const pipeTracker = new PipeTracker();
 let pipeFit: PipeStationFit[] | null = null;
-// Valve images captured for LABELING: crops of the sampled button regions,
-// held in memory (surviving camera stop, so work is never lost) until the
-// user saves them as one ZIP with provisional labels. All on-device.
+// Valve images captured for LABELING: crops of the valve block focused on
+// the fingers and buttons, held in memory (surviving camera stop, so work
+// is never lost) until the user saves them as one ZIP with provisional
+// labels. All on-device.
 const valveCapture = new ValveCaptureTool();
 
 function updateCaptureUi(): void {
@@ -199,8 +200,9 @@ engine.runRenderLoop(() => {
       ? `Valves ${valvePressed ? '●' : '○'} · ${shiftSpans.toFixed(2)}`
       : 'Valve block not in view';
   });
-  // Valve-block images for labeling: while recording, crop the whole
-  // sampled block on a throttle, provisionally labeled by the detector.
+  // Valve-block images for labeling: while recording, crop the block —
+  // fingers and buttons — on a throttle, provisionally labeled by the
+  // detector.
   runFrameStage('capture', () => {
     if (!valveCapture.recording) return;
     valveCapture.update(

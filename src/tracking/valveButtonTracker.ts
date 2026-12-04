@@ -59,8 +59,8 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 // The exact video rectangle the block region samples (scene → image is
 // toScenePoint's own inverse: 0.5 − coordinate, then scaled to the frame),
 // clamped inside it — or null when the region is too small or off the
-// frame. Shared with the capture tool (src/ui/valveCapture.ts) so training
-// images show precisely what the press detector sees.
+// frame. The capture tool (src/ui/valveCapture.ts) crops its own
+// finger-focused rectangle from the same region.
 export interface RegionRect {
   left: number;
   top: number;
