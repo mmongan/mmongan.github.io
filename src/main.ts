@@ -16,10 +16,13 @@ import { TrumpetVisualization } from './body/trumpetVisualization';
 import { BodyTracker } from './tracking/bodyTracker';
 import { ValveBlockTracker } from './tracking/valveButtonTracker';
 import { PipeTracker } from './tracking/pipeTracker';
-import type { GripPose, PipeStationFit } from './body/trumpetVisualization';
+import { HornLineTracker } from './tracking/hornLineTracker';
+import type {
+  GripPose, HornLineFit, PipeStationFit,
+} from './body/trumpetVisualization';
 import type { ArmPose, FacePose, Side } from './tracking/bodyPose';
 import { PoseOverlay } from './ui/poseOverlay';
-import { ValveCaptureTool } from './ui/valveCapture';
+import { ValveCaptureTool, captureHand, captureRegion } from './ui/valveCapture';
 import {
   cameraPreview, cameraToggle, captureSave, captureToggle, poseOverlayCanvas,
   trackingStatus, valveStatus,
@@ -55,6 +58,11 @@ let valvePressed = false;
 // bends and sizes itself to match.
 const pipeTracker = new PipeTracker();
 let pipeFit: PipeStationFit[] | null = null;
+// The horn line, tracked from the IMAGE: the longest straight line
+// connected to the mouth IS the trumpet being played, and the drawn horn's
+// aim rotates onto it (bounded).
+const hornLineTracker = new HornLineTracker();
+let hornLine: HornLineFit | null = null;
 // Valve images captured for LABELING: crops of the valve block focused on
 // the fingers and buttons, held in memory (surviving camera stop, so work
 // is never lost) until the user saves them as one ZIP with provisional
@@ -134,6 +142,8 @@ function clearTrackingState(): void {
   valvePressed = false;
   pipeTracker.reset();
   pipeFit = null;
+  hornLineTracker.reset();
+  hornLine = null;
   // Stopping the camera stops recording; the captures themselves are kept.
   valveCapture.recording = false;
   updateCaptureUi();
@@ -180,6 +190,14 @@ engine.runRenderLoop(() => {
     pipeFit = pipeTracker.update(
       cameraPreview, trumpetVisualization.pipeStations(), performance.now());
   });
+  // The horn line from the image: the LONGEST STRAIGHT LINE connected to
+  // the mouth identifies the trumpet being played — last frame's probe
+  // (mouth and geometric aim), sampled from the video; the trumpet redraw
+  // below rotates its aim onto the detected line.
+  runFrameStage('hornline', () => {
+    hornLine = hornLineTracker.update(
+      cameraPreview, trumpetVisualization.hornLineProbe(), performance.now());
+  });
   // The trumpet the player holds: anchored on the tracked mouth and grip,
   // held in place by the remembered anchors while tracking briefly drops,
   // matched to the real instrument by the pipe fit. Press detection is
@@ -189,7 +207,8 @@ engine.runRenderLoop(() => {
   // moving horn without trailing it.
   runFrameStage('trumpet', () => trumpetVisualization.update(
     latestFace?.mouth ?? null, rememberedGrip, latestFace,
-    [valvePressed, valvePressed, valvePressed], videoAspect(), pipeFit));
+    [valvePressed, valvePressed, valvePressed], videoAspect(), pipeFit,
+    hornLine));
   // The valve block press from the image: THIS frame's block region, just
   // placed by the trumpet stage, sampled from the video.
   runFrameStage('valves', () => {
@@ -201,21 +220,30 @@ engine.runRenderLoop(() => {
       : 'Valve block not in view';
   });
   // Valve-block images for labeling: while recording, crop the block —
-  // fingers and buttons — on a throttle, provisionally labeled by the
-  // detector.
+  // fingers, buttons, and valve casings, expanded over the tracked RIGHT
+  // FINGERS (which alone anchor the crop while the left hand is unseen) —
+  // on a throttle, provisionally labeled by the detector.
   runFrameStage('capture', () => {
     if (!valveCapture.recording) return;
+    // The block region anchors the crop only while the LEFT arm is tracked
+    // this frame: the remembered grip holds the drawn horn (and the region)
+    // at a stale spot once the left hand is unseen, and anchoring there
+    // would capture the wrong pixels — the valve hand takes over instead.
+    const region = captureRegion(
+      rememberedPoses, trumpetVisualization.valveBlockRegion());
     valveCapture.update(
-      cameraPreview, trumpetVisualization.valveBlockRegion(),
+      cameraPreview, region,
+      captureHand(rememberedPoses, latestFace, region, videoAspect()),
       valvePressed, valveBlockTracker.diagnostics.shiftSpans, performance.now());
     updateCaptureUi();
   });
   // The preview shows the detection area — a box around every tracked
   // point — the valve block (a gold box where the whole block is sampled,
-  // filled while pressed), and the pipe stations (fainter gold).
+  // filled while pressed), the pipe stations (fainter gold), and, while
+  // recording, the capture crop (dashed gold: exactly the saved image).
   runFrameStage('overlay', () => poseOverlay.update(
     rememberedPoses, latestFace,
     trumpetVisualization.valveBlockRegion(), valvePressed,
-    trumpetVisualization.pipeStations()));
+    trumpetVisualization.pipeStations(), valveCapture.recording));
   runFrameStage('render', () => scene.render());
 });

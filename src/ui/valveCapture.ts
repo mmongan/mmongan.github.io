@@ -2,12 +2,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // CAPTURES VALVE-BLOCK IMAGES FOR LABELING: while recording, ONE image per
-// burst of the WHOLE REGION OF ALL THE VALVES, FOCUSED ON THE FINGERS AND
-// THE VALVE BUTTONS — anchored on the caps row like the press detector's
-// region, but reaching AGAINST the press direction over the buttons and the
-// fingertips resting on them, with only a thin strip kept past the caps
-// toward the tube — is cropped from the camera on a throttle and kept IN
-// MEMORY, tagged with the block detector's current reading (pressed and
+// burst of the WHOLE REGION OF ALL THE VALVES — anchored on the caps row
+// like the press detector's region, reaching AGAINST the press direction
+// over the buttons and the fingertips resting on them, and WITH the press
+// direction past the caps and the tube to cover the VALVE CASINGS below,
+// the reaches following the press axis and the along-horn perpendicular at
+// whatever ANGLE they lie in the image (the crop is the oriented region's
+// bounding box, so a tilted horn keeps the fingers on the caps in frame) —
+// is cropped from the camera on a throttle and kept IN MEMORY. The crop
+// additionally COVERS THE VALVE FINGERS — the TARGET is always the RIGHT
+// FINGERS on the caps, never the whole hand: the right hand's tracked
+// FINGER points near the block EXPAND it (a hand nearer the camera images
+// larger than the ear-span allowance measured at the face, so fixed spans
+// would cut its fingers off), and when the LEFT hand is unseen the crop
+// falls back to the right fingers' own padded bounding box, so recording
+// follows the fingers instead of stopping or trailing a stale anchor; held
+// by the left hand, the block region itself sits ABOVE the left hand (the
+// grip lift puts the caps row over the palm), right where those fingers
+// rest. The block region only
+// counts while the LEFT arm is currently TRACKED (captureRegion): the
+// trumpet holds a REMEMBERED grip across losses, so with the left hand
+// unseen its region freezes at the last-seen spot — a stale anchor that
+// would crop the wrong pixels while only the right hand is visible. Each image is tagged with the block detector's current reading (pressed and
 // travel; there is deliberately NO per-valve detection) as a PROVISIONAL
 // label to correct during annotation. "Save" packs everything into ONE
 // uncompressed ZIP — the PNG crops plus a `labels.csv` — and downloads it;
@@ -17,6 +33,8 @@
 // synthetic bytes; only the `ValveCaptureTool` wrapper touches the video, a
 // canvas, and the download anchor.
 
+import type { ArmPose, FacePose, ScenePoint } from '../tracking/bodyPose';
+import { FACE_LEFT_EAR, FACE_RIGHT_EAR } from '../tracking/bodyPose';
 import type { ValveBlockRegion } from '../body/trumpetVisualization';
 import type { RegionRect } from '../tracking/valveButtonTracker';
 
@@ -27,12 +45,76 @@ export const MAX_CAPTURES = 6000;
 // The crop's reach from the caps row, in ear spans: AGAINST the press
 // direction it covers the valve buttons and the fingertips resting on them
 // (a fingertip and its first knuckle sit well within 0.7 spans of the
-// caps); toward the tube only a thin strip past a full pressed stroke
-// (~0.1 spans) is kept, so the images show fingers and buttons, not tube.
+// caps); ALONG the press direction it reaches past the tube to the bottom
+// of the VALVE CASINGS (a casing hangs ~10 cm below the caps — ~0.7 spans —
+// plus a pressed stroke).
 export const CAPTURE_FINGER_SPANS = 0.7;
-export const CAPTURE_TUBE_SPANS = 0.25;
+export const CAPTURE_VALVE_SPANS = 0.8;
 // Context kept along the horn past the block's ends, in ear spans.
-export const CAPTURE_MARGIN_SPANS = 0.15;
+export const CAPTURE_MARGIN_SPANS = 0.3;
+// The valve hand's reach into the crop: a tracked right-hand point within
+// the gate of the block center (ear spans) EXPANDS the crop to cover it,
+// padded — a lowered right hand beyond the gate changes nothing.
+export const CAPTURE_HAND_GATE_SPANS = 2.0;
+export const CAPTURE_HAND_PAD_SPANS = 0.3;
+
+// The block region a capture may anchor on: only one whose grip is LIVE —
+// the LEFT arm tracked THIS frame (a coasted ghost is a prediction). The
+// trumpet remembers its grip indefinitely, so without a live left arm the
+// region freezes at the last-seen spot while the player's hands move on;
+// anchoring the crop there captures the wrong pixels. Gated out, the crop
+// falls back to the valve hand alone (whose fingers cover the real caps
+// even through a brief grip occlusion).
+export function captureRegion(
+  arms: readonly ArmPose[], region: ValveBlockRegion | null,
+): ValveBlockRegion | null {
+  return arms.some(arm => arm.side === 'left' && !arm.coasted) ? region : null;
+}
+
+// The VALVE HAND for the capture crop: the tracked FINGER points of the
+// right hand (the hand whose fingers ride the buttons) plus the ear-span
+// ruler as a frame-height fraction. The TARGET is always the right fingers
+// on the valve caps, so the wrist and palm are deliberately left out — a
+// crop stretched down the hand frames the hand, not the fingers.
+export interface CaptureHand {
+  points: readonly ScenePoint[];
+  span: number;
+}
+
+// Hand Landmarker indexing: landmark 0 is the wrist and 1 the thumb's
+// palm-base joint; everything from here up is the five FINGERS, knuckle
+// (MCP) to tip.
+export const HAND_FINGER_FIRST = 2;
+
+// Builds the valve hand from the tracked poses: the RIGHT side, only while
+// currently TRACKED (a coasted ghost is a prediction, not a measurement) —
+// its FINGERS only: from the full 21-landmark hand, every finger landmark
+// from knuckle to tip (the wrist and the thumb's palm base stay out);
+// otherwise the pose's thumb/index/pinky finger points (the palm stays
+// out). The ruler comes from the block region or, when the left hand is
+// unseen and the trumpet offers no region, straight from the face's ear
+// span (scene x is a width fraction, so aspect makes the distance a height
+// fraction). Null without a tracked right hand or ruler.
+export function captureHand(
+  arms: readonly ArmPose[], face: FacePose | null,
+  region: ValveBlockRegion | null, aspect: number,
+): CaptureHand | null {
+  const right = arms.find(arm => arm.side === 'right' && !arm.coasted);
+  if (!right) return null;
+  const points = right.hand && right.hand.length > HAND_FINGER_FIRST
+    ? right.hand.slice(HAND_FINGER_FIRST)
+    : [right.thumb, right.index, right.pinky];
+  let span = region?.span ?? 0;
+  if (!(span > 0)) {
+    const rightEar = face?.keypoints[FACE_RIGHT_EAR];
+    const leftEar = face?.keypoints[FACE_LEFT_EAR];
+    if (rightEar && leftEar) {
+      span = Math.hypot(
+        (rightEar.x - leftEar.x) * aspect, rightEar.y - leftEar.y);
+    }
+  }
+  return span > 1e-6 ? { points, span } : null;
+}
 
 // Everything a labeler (or a training script) needs to trust one crop: the
 // block detector's provisional reading and the crop's place in the frame.
@@ -48,38 +130,95 @@ export interface CaptureMeta {
   videoHeight: number;
 }
 
-// The finger-focused crop, pure: anchored on the caps row (the block
-// region's center), reaching CAPTURE_FINGER_SPANS against the press
-// direction — over the valve buttons and the fingertips on them — and
-// CAPTURE_TUBE_SPANS past the caps toward the tube, with
-// CAPTURE_MARGIN_SPANS of context along the horn (scene → image is
-// toScenePoint's own inverse, as in the press detector's own rect). Clamped
-// inside the frame; null when degenerate, too small, or off the frame.
+// The valve-block crop, pure: anchored on the caps row (the block region's
+// center), reaching CAPTURE_FINGER_SPANS against the press direction —
+// over the valve buttons and the fingertips on them — and
+// CAPTURE_VALVE_SPANS past the caps toward the tube — down the valve
+// casings — with CAPTURE_MARGIN_SPANS of context along the horn (scene →
+// image is toScenePoint's own inverse, as in the press detector's own
+// rect). The reaches follow the region's ACTUAL DIRECTIONS in the image —
+// the press axis and the along-horn perpendicular — and the crop is that
+// oriented rectangle's bounding box, so the fingers on the caps stay in
+// frame AT ANY VIEW ANGLE. The VALVE FINGERS correct the crop: tracked
+// right-FINGER points within CAPTURE_HAND_GATE_SPANS of the block center
+// EXPAND it, padded — a right hand nearer the camera images larger than
+// the ear-span allowance, so fixed spans alone would cut its fingers off —
+// and with NO region (the left hand unseen) the crop is the finger points'
+// own padded bounding box. Intersected with the frame; null when degenerate or when
+// the visible part is too small.
 export function captureRect(
-  region: ValveBlockRegion, videoWidth: number, videoHeight: number,
+  region: ValveBlockRegion | null, hand: CaptureHand | null,
+  videoWidth: number, videoHeight: number,
 ): RegionRect | null {
-  const spanPixels = region.span * videoHeight;
-  const pressX = -region.press.x * videoWidth;
-  const pressY = -region.press.y * videoHeight;
-  const pressLength = Math.hypot(pressX, pressY);
-  if (pressLength < 1e-6) return null;
-  const width = Math.round(
-    spanPixels * (region.alongSpans + 2 * CAPTURE_MARGIN_SPANS));
-  const height = Math.round(
-    spanPixels * (CAPTURE_FINGER_SPANS + CAPTURE_TUBE_SPANS));
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let spanPixels = 0;
+  let blockX = 0;
+  let blockY = 0;
+  let hasRegion = false;
+  if (region) {
+    const pressX = -region.press.x * videoWidth;
+    const pressY = -region.press.y * videoHeight;
+    const pressLength = Math.hypot(pressX, pressY);
+    const regionSpan = region.span * videoHeight;
+    if (pressLength >= 1e-6 && regionSpan > 0) {
+      hasRegion = true;
+      spanPixels = regionSpan;
+      blockX = (0.5 - region.center.x) * videoWidth;
+      blockY = (0.5 - region.center.y) * videoHeight;
+      const pressUnitX = pressX / pressLength;
+      const pressUnitY = pressY / pressLength;
+      // The along-horn direction: perpendicular to the press in the image.
+      const alongUnitX = -pressUnitY;
+      const alongUnitY = pressUnitX;
+      // The caps row sits off-centre: the crop's middle moves AGAINST the
+      // press direction by half the finger/valve imbalance.
+      const shift =
+        spanPixels * (CAPTURE_FINGER_SPANS - CAPTURE_VALVE_SPANS) / 2;
+      const centerX = blockX - pressUnitX * shift;
+      const centerY = blockY - pressUnitY * shift;
+      const halfAlong =
+        spanPixels * (region.alongSpans + 2 * CAPTURE_MARGIN_SPANS) / 2;
+      const halfPress =
+        spanPixels * (CAPTURE_FINGER_SPANS + CAPTURE_VALVE_SPANS) / 2;
+      // The region of interest is ORIENTED — the finger/valve reach runs
+      // along the PRESS direction and the block's reach along the HORN, at
+      // whatever angle they lie in the image — and the crop is its
+      // axis-aligned bounding box, so the fingers on the caps stay in frame
+      // at any view angle (a box sized as if the horn were horizontal cuts
+      // them off once the horn tilts).
+      const extentX =
+        Math.abs(alongUnitX) * halfAlong + Math.abs(pressUnitX) * halfPress;
+      const extentY =
+        Math.abs(alongUnitY) * halfAlong + Math.abs(pressUnitY) * halfPress;
+      minX = centerX - extentX;
+      maxX = centerX + extentX;
+      minY = centerY - extentY;
+      maxY = centerY + extentY;
+    }
+  }
+  if (hand && hand.points.length > 0 && hand.span > 0) {
+    if (!hasRegion) spanPixels = hand.span * videoHeight;
+    const gate = spanPixels * CAPTURE_HAND_GATE_SPANS;
+    const pad = spanPixels * CAPTURE_HAND_PAD_SPANS;
+    for (const point of hand.points) {
+      const x = (0.5 - point.x) * videoWidth;
+      const y = (0.5 - point.y) * videoHeight;
+      if (hasRegion && Math.hypot(x - blockX, y - blockY) > gate) continue;
+      if (x - pad < minX) minX = x - pad;
+      if (x + pad > maxX) maxX = x + pad;
+      if (y - pad < minY) minY = y - pad;
+      if (y + pad > maxY) maxY = y + pad;
+    }
+  }
+  if (!(minX < maxX) || !(minY < maxY)) return null;
+  const left = Math.round(Math.max(0, minX));
+  const top = Math.round(Math.max(0, minY));
+  const width = Math.round(Math.min(videoWidth, maxX)) - left;
+  const height = Math.round(Math.min(videoHeight, maxY)) - top;
   if (width < 6 || height < 6) return null;
-  // The caps row sits off-centre: the crop's middle moves AGAINST the press
-  // direction by half the finger/tube imbalance.
-  const shift = spanPixels * (CAPTURE_FINGER_SPANS - CAPTURE_TUBE_SPANS) / 2;
-  const centerX =
-    (0.5 - region.center.x) * videoWidth - (pressX / pressLength) * shift;
-  const centerY =
-    (0.5 - region.center.y) * videoHeight - (pressY / pressLength) * shift;
-  const left = Math.round(
-    Math.max(0, Math.min(centerX - width / 2, videoWidth - width)));
-  const top = Math.round(
-    Math.max(0, Math.min(centerY - height / 2, videoHeight - height)));
-  if (left + width > videoWidth || top + height > videoHeight) return null;
   return { left, top, width, height };
 }
 
@@ -230,14 +369,16 @@ export class ValveCaptureTool {
   }
 
   // Called every render frame: captures ONE image per interval — the whole
-  // block of valves, focused on the fingers and buttons — on new video
-  // frames only, while recording. Returns whether the store filled up
-  // (recording should stop).
+  // block of valves, from the fingertips on the buttons down the valve
+  // casings, expanded over the tracked valve hand (which alone anchors the
+  // crop while the left hand is unseen) — on new video frames only, while
+  // recording. Returns whether the store filled up (recording should stop).
   update(
     video: HTMLVideoElement, region: ValveBlockRegion | null,
+    hand: CaptureHand | null,
     pressed: boolean, shiftSpans: number, timestampMs: number,
   ): boolean {
-    if (!this.recording || !region ||
+    if (!this.recording ||
         video.videoWidth === 0 || video.readyState < 2) {
       return false;
     }
@@ -247,7 +388,7 @@ export class ValveCaptureTool {
     this.lastCaptureMs = timestampMs;
     const videoWidth = video.videoWidth;
     const videoHeight = video.videoHeight;
-    const crop = captureRect(region, videoWidth, videoHeight);
+    const crop = captureRect(region, hand, videoWidth, videoHeight);
     if (!crop) return false;
     const bytes = this.cropPng(video, crop);
     if (!bytes) return false;

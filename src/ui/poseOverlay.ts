@@ -8,9 +8,12 @@
 // glance what the pose detection is working with, plus the VALVE BUTTON
 // POSITION: one gold
 // box over the whole block of valve buttons, exactly where the press
-// tracker samples the video (filled while the block reads pressed), and the
+// tracker samples the video (filled while the block reads pressed), the
 // PIPE STATIONS: a fainter
-// gold box where the pipe detector samples across the tube. The overlay
+// gold box where the pipe detector samples across the tube, and — while
+// capture recording is on — the CAPTURE CROP: a dashed gold box exactly
+// where the capture tool crops its images (the same captureRect the saved
+// PNGs use, so the preview box IS the saved image). The overlay
 // canvas sits exactly on
 // the mirrored preview and mirrors with it (everything is drawn unmirrored,
 // in raw video coordinates), resizes to the video's pixel dimensions, and
@@ -23,6 +26,7 @@ import {
 } from '../tracking/bodyPose';
 import type { PipeStation, ValveBlockRegion } from '../body/trumpetVisualization';
 import { REGION_HEIGHT_SPANS } from '../tracking/valveButtonTracker';
+import { captureHand, captureRect, captureRegion } from './valveCapture';
 
 // The arm visualization's cyan: this box belongs to the body tracking.
 const STROKE_STYLE = 'rgba(79, 217, 224, 0.9)';
@@ -31,6 +35,9 @@ const VALVE_STROKE_STYLE = 'rgba(217, 164, 65, 0.9)';
 const VALVE_FILL_STYLE = 'rgba(217, 164, 65, 0.35)';
 // Fainter gold: the pipe stations, where the pipe detector samples.
 const PIPE_STROKE_STYLE = 'rgba(217, 164, 65, 0.45)';
+// Dashed gold: the capture crop, exactly what a saved image will show.
+const CAPTURE_STROKE_STYLE = 'rgba(217, 164, 65, 0.7)';
+const CAPTURE_DASH: readonly number[] = [8, 6];
 // Stroke width as a fraction of the frame width, with a pixel floor.
 const STROKE_FRACTION = 0.004;
 const MIN_STROKE_PX = 2;
@@ -53,6 +60,7 @@ export class PoseOverlay {
     valveRegion: ValveBlockRegion | null = null,
     valvePressed = false,
     pipeStations: PipeStation[] | null = null,
+    captureRecording = false,
   ): void {
     const context = this.context;
     if (!context) return;
@@ -67,6 +75,31 @@ export class PoseOverlay {
     this.drawBodyBox(context, arms, face, width, height);
     this.drawValveBlock(context, valveRegion, valvePressed, width, height);
     this.drawPipeStations(context, pipeStations, width, height);
+    if (captureRecording) {
+      this.drawCaptureBox(context, valveRegion, arms, face, width, height);
+    }
+  }
+
+  // The capture crop: a dashed gold box exactly where the capture tool will
+  // crop its next image — the SAME captureRegion + captureHand + captureRect
+  // the saved PNGs use (the region counts only with the left arm tracked
+  // this frame; expanded over the tracked right hand, which alone anchors
+  // the crop otherwise), so what the box frames is what the training image
+  // shows. Drawn only while capture recording is on.
+  private drawCaptureBox(
+    context: CanvasRenderingContext2D, rawRegion: ValveBlockRegion | null,
+    arms: ArmPose[], face: FacePose | null,
+    width: number, height: number,
+  ): void {
+    const region = captureRegion(arms, rawRegion);
+    const hand = captureHand(arms, face, region, width / height);
+    const rect = captureRect(region, hand, width, height);
+    if (!rect) return;
+    context.lineWidth = Math.max(MIN_STROKE_PX, width * STROKE_FRACTION * 0.75);
+    context.strokeStyle = CAPTURE_STROKE_STYLE;
+    context.setLineDash([...CAPTURE_DASH]);
+    context.strokeRect(rect.left, rect.top, rect.width, rect.height);
+    context.setLineDash([]);
   }
 
   private drawBodyBox(

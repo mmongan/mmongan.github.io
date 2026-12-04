@@ -53,15 +53,17 @@ assert.ok(!lines.isEnabled(), 'It starts hidden');
 
 const update = (
   mouth, grip, face = null, valves = [false, false, false], aspect = 1,
-  fit = null,
+  fit = null, line = null,
 ) => {
   context.mouthValue = mouth;
   context.gripValue = grip;
   context.faceValue = face;
   context.valvesValue = valves;
   context.fitValue = fit;
+  context.lineValue = line;
   vm.runInContext(
-    `trumpet.update(mouthValue, gripValue, faceValue, valvesValue, ${aspect}, fitValue)`,
+    'trumpet.update(mouthValue, gripValue, faceValue, valvesValue, ' +
+    `${aspect}, fitValue, lineValue)`,
     context);
 };
 const fresh = () => vm.runInContext('trumpet.reset()', context);
@@ -355,6 +357,53 @@ assert.ok(
   Math.abs(vm.runInContext('trumpet.settledBell', context) - BELL_SPANS * 1.4) < 1e-9,
   'Without a rim fit the bell keeps its geometric radius');
 
+// The HORN LINE: the longest straight line connected to the mouth is the
+// trumpet being played. A held horn offers the probe — the mouth and the
+// PURE geometric screen aim — and a seen line fit ROTATES the drawn aim
+// onto the detected line (bounded), still anchored at the lifted grip.
+fresh();
+update(MOUTH, GRIP, ears);
+const probe = vm.runInContext('trumpet.hornLineProbe()', context);
+assert.ok(probe, 'A held horn offers the horn line probe');
+assert.ok(Math.abs(probe.aim.x - dir.x) < 1e-6 &&
+  Math.abs(probe.aim.y - dir.y) < 1e-6,
+  'The probe carries the geometric screen aim (angle-true at aspect 1)');
+assert.ok(Math.abs(probe.mouth.x - MOUTH.x) < 1e-9 &&
+  Math.abs(probe.mouth.y - MOUTH.y) < 1e-9,
+  'The probe anchors on the tracked mouth');
+assert.ok(Math.abs(probe.span - 1.4 / VIEW_HEIGHT) < 1e-2,
+  'The probe carries the ear-span ruler as a height fraction');
+assert.equal(probe.lengthSpans, EAR_SPANS,
+  'The probe searches the full horn length');
+const rotatedBy = angle => ({
+  x: dir.x * Math.cos(angle) - dir.y * Math.sin(angle),
+  y: dir.x * Math.sin(angle) + dir.y * Math.cos(angle),
+});
+update(MOUTH, GRIP, ears, [false, false, false], 1, null,
+  { seen: true, angleOffset: 0.2, lengthSpans: 4 });
+rim = rimCentre();
+const lineAim = rotatedBy(0.2);
+assert.ok(
+  Math.abs(rim.x - (lifted.x + lineAim.x * (1 - GRIP_FRACTION) * length)) < 1e-6 &&
+  Math.abs(rim.y - (lifted.y + lineAim.y * (1 - GRIP_FRACTION) * length)) < 1e-6,
+  'A seen line fit rotates the aim onto the detected horn, anchored at the grip');
+const probeAfter = vm.runInContext('trumpet.hornLineProbe()', context);
+assert.ok(Math.abs(probeAfter.aim.x - dir.x) < 1e-6 &&
+  Math.abs(probeAfter.aim.y - dir.y) < 1e-6,
+  'The probe keeps the pure geometric aim: the search never chases its own correction');
+const MAX_LINE_TILT = vm.runInContext('MAX_LINE_TILT_RADIANS', context);
+update(MOUTH, GRIP, ears, [false, false, false], 1, null,
+  { seen: true, angleOffset: 3, lengthSpans: 4 });
+rim = rimCentre();
+const boundedAim = rotatedBy(MAX_LINE_TILT);
+assert.ok(
+  Math.abs(rim.x - (lifted.x + boundedAim.x * (1 - GRIP_FRACTION) * length)) < 1e-6 &&
+  Math.abs(rim.y - (lifted.y + boundedAim.y * (1 - GRIP_FRACTION) * length)) < 1e-6,
+  'A wild line angle rotates the aim no farther than the bound');
+update(MOUTH, null, ears);
+assert.equal(vm.runInContext('trumpet.hornLineProbe()', context), null,
+  'A floating horn probes no line: it is not being played');
+
 scene.dispose();
 engine.dispose();
 console.log('Trumpet visualization checks passed: the stylized line trumpet is anchored ' +
@@ -364,4 +413,6 @@ console.log('Trumpet visualization checks passed: the stylized line trumpet is a
   'settled shape, respects the camera depth clearance, floats in front when unheld, ' +
   'leaves fading valve trails, hides without a face, offers pipe stations on the ' +
   'geometric axis, aligns the whole drawn horn with the measured pipe fit (shift and ' +
-  'tilt, bounded), and sizes the bell from the rim station\'s band.');
+  'tilt, bounded), sizes the bell from the rim station\'s band, and rotates its aim ' +
+  'onto the detected horn line (probe on the pure geometric aim, rotation bounded, ' +
+  'no probe while floating).');

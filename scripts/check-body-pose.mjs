@@ -66,6 +66,23 @@ assert.ok(Math.abs(blended.shoulder.x - alpha) < 1e-12 &&
 assert.ok(Math.abs(blended.wrist.y - 0.1) < 1e-12, 'Unchanged axes stay put');
 assert.equal(armSmoother.smooth(makeArm(1, 100 + 10, 'left')).palm.x, 1,
   'Each side smooths independently');
+// The FULL tracked hand rides the wrist's smoothing correction — translated
+// rigidly, never re-blended per landmark — so its own wrist landmark (built
+// exactly on the pose wrist) stays exactly on the smoothed wrist.
+const handSmoother = new (get('ArmSmoother'))(60, 500);
+const withHand = (x, timestampMs) => ({
+  ...makeArm(x, timestampMs),
+  hand: [{ x, y: 0.1, z: 0 }, { x: x + 0.05, y: 0.15, z: 0.01 }],
+});
+handSmoother.smooth(withHand(0, 0));
+const handBlended = handSmoother.smooth(withHand(1, 100));
+assert.ok(Math.abs(handBlended.hand[0].x - handBlended.wrist.x) < 1e-12 &&
+  Math.abs(handBlended.hand[0].y - handBlended.wrist.y) < 1e-12 &&
+  Math.abs(handBlended.hand[0].z - handBlended.wrist.z) < 1e-12,
+  'The smoothed hand keeps its wrist landmark exactly on the smoothed wrist');
+assert.ok(Math.abs(handBlended.hand[1].x - (handBlended.wrist.x + 0.05)) < 1e-12 &&
+  Math.abs(handBlended.hand[1].y - (handBlended.wrist.y + 0.05)) < 1e-12,
+  'The hand translates rigidly with the wrist correction');
 
 // The point stabilizer holds a point STILL on a slack rope: jitter inside
 // the slack never moves it, larger motion drags it with the slack as lag,
@@ -122,6 +139,8 @@ assert.ok(!coasted[0].coasted && coasted[0].palm.x === 0.5,
   'A reappearing arm returns to plain tracked frames');
 
 console.log('Body pose checks passed: mirrored y-up self-inverse conversion, the ' +
-  'timestamp-keyed point and arm smoothers with gap reset and per-side state, the ' +
+  'timestamp-keyed point and arm smoothers with gap reset and per-side state (the ' +
+  'full hand riding the wrist correction, its wrist landmark exactly on the smoothed ' +
+  'wrist), the ' +
   'slack-rope point stabilizer, and arm occlusion coasting with bounded anchored ' +
   'dead-reckoning, window expiry, and velocity rebasing.');

@@ -170,15 +170,25 @@ export class ArmSmoother {
         y: prior.y + (point.y - prior.y) * alpha,
         z: prior.z + (point.z - prior.z) * alpha,
       });
+      const wrist = blend(pose.wrist, last.wrist);
+      // The full tracked hand rides the wrist's smoothing correction instead
+      // of blending per landmark: its points arrive as stabilized offsets
+      // planted on the wrist, so translating the whole hand keeps its own
+      // wrist landmark EXACTLY on the smoothed wrist.
+      const dx = wrist.x - pose.wrist.x;
+      const dy = wrist.y - pose.wrist.y;
+      const dz = wrist.z - pose.wrist.z;
       result = {
         ...pose,
         shoulder: blend(pose.shoulder, last.shoulder),
         elbow: blend(pose.elbow, last.elbow),
-        wrist: blend(pose.wrist, last.wrist),
+        wrist,
         palm: blend(pose.palm, last.palm),
         thumb: blend(pose.thumb, last.thumb),
         index: blend(pose.index, last.index),
         pinky: blend(pose.pinky, last.pinky),
+        hand: pose.hand?.map(point =>
+          ({ x: point.x + dx, y: point.y + dy, z: point.z + dz })),
       };
     }
     this.previous.set(pose.side, result);

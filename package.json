@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "check": "node scripts/check-body-pose.mjs && node scripts/check-arm-skeleton.mjs && node scripts/check-arm-visualization.mjs && node scripts/check-face-visualization.mjs && node scripts/check-trumpet-visualization.mjs && node scripts/check-valve-button-tracker.mjs && node scripts/check-pipe-tracker.mjs && node scripts/check-pose-overlay.mjs && node scripts/check-valve-capture.mjs",
+    "check": "node scripts/check-body-pose.mjs && node scripts/check-arm-skeleton.mjs && node scripts/check-arm-visualization.mjs && node scripts/check-face-visualization.mjs && node scripts/check-trumpet-visualization.mjs && node scripts/check-valve-button-tracker.mjs && node scripts/check-pipe-tracker.mjs && node scripts/check-horn-line-tracker.mjs && node scripts/check-pose-overlay.mjs && node scripts/check-valve-capture.mjs",
     "sync-assets": "node scripts/sync-mediapipe-assets.mjs"
   },
   "dependencies": {

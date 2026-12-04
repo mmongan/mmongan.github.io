@@ -104,6 +104,10 @@ const MAX_BEND_SPANS = 0.5;
 const MAX_ALIGN_TILT_SPANS = 0.6;
 const BELL_MATCH_MIN_SPANS = 0.2;
 const BELL_MATCH_MAX_SPANS = 0.6;
+// The detected HORN LINE may rotate the screen aim at most this far off the
+// geometric mouth→grip aim (radians) — the image steers the horn onto the
+// real instrument, it never takes it away from the player's hands.
+const MAX_LINE_TILT_RADIANS = 0.45;
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const polyline = (points: number) =>
@@ -153,6 +157,32 @@ export interface PipeStationFit {
   widthSpans: number;
 }
 
+// Where the HORN LINE detector (src/tracking/hornLineTracker.ts) searches
+// the image for the LONGEST STRAIGHT LINE CONNECTED TO THE MOUTH — the
+// trumpet being played: the tracked MOUTH (scene convention), the PURE
+// GEOMETRIC aim as a unit screen direction (angle-true: x is a width
+// fraction; never the line-corrected aim, so the search cannot chase its
+// own correction), the ear-span ruler as a frame-height fraction, and how
+// far along the horn to search (ear spans). Only a HELD horn is being
+// played, so only a held horn probes.
+export interface HornLineProbe {
+  mouth: ScenePoint;
+  aim: { x: number; y: number };
+  span: number;
+  lengthSpans: number;
+}
+
+// What the horn line detector reports back: whether a line long enough to
+// be the horn was found, its tracked angle from the geometric aim (radians,
+// as a component rotation — grid and world planar components differ by a
+// uniform scale, so the same rotation applies to both), and how far the
+// line reached (ear spans).
+export interface HornLineFit {
+  seen: boolean;
+  angleOffset: number;
+  lengthSpans: number;
+}
+
 // The stations, as fractions along the horn: two on the leadpipe, one on
 // the tube past the valves, one mid-flare, one at the bell rim (whose band
 // width is the bell's diameter).
@@ -190,6 +220,7 @@ export class TrumpetVisualization {
   private faceSpanMemory = 0;
   private blockRegion: ValveBlockRegion | null = null;
   private stations: PipeStation[] | null = null;
+  private lineProbe: HornLineProbe | null = null;
 
   constructor(private scene: Scene) {
     // Leadpipe, mouthpiece bar, three valves, two flare lines, rim ring —
@@ -232,16 +263,21 @@ export class TrumpetVisualization {
   // report (parallel to PIPE_STATION_FRACTIONS): the drawn horn ALIGNS with
   // its offsets — shifted and tilted onto the detected instrument, bent
   // locally through the residuals — and the bell takes the rim station's
-  // measured width; null keeps the pure geometry.
+  // measured width; null keeps the pure geometry. `line` is the horn line
+  // detector's report: the LONGEST STRAIGHT LINE connected to the mouth is
+  // the trumpet being played, and a seen line rotates the screen aim onto
+  // it (bounded); null keeps the geometric aim.
   update(
     mouth: ScenePoint | null, grip: GripPose | null,
     face: FacePose | null, valves: readonly boolean[], aspect: number,
     fit: readonly PipeStationFit[] | null = null,
+    line: HornLineFit | null = null,
   ): void {
     if (!mouth) {
       this.lines.setEnabled(false);
       this.blockRegion = null;
       this.stations = null;
+      this.lineProbe = null;
       this.clearTrails();
       return;
     }
@@ -288,6 +324,10 @@ export class TrumpetVisualization {
     let dirY = 0;
     let dirZ = 0;
     let held = false;
+    // The pure geometric screen aim (pre line correction), kept for the
+    // horn line probe so the detector measures against geometry alone.
+    let probeAimX = 1;
+    let probeAimY = 0;
     if (grip) {
       // The hand grips the casing BELOW the tube: lift the anchored tube
       // point above the palm, across the raw mouth→palm axis, so the hand
@@ -344,6 +384,22 @@ export class TrumpetVisualization {
             dirY = inPlaneY / inPlane;
             dirZ = inPlaneZ / inPlane;
           }
+        }
+        probeAimX = dirX;
+        probeAimY = dirY;
+        // The LONGEST STRAIGHT LINE from the mouth IS the trumpet being
+        // played: a seen line fit rotates the screen aim onto the detected
+        // instrument, bounded — the image steers the geometric aim, it
+        // never replaces it.
+        if (line?.seen) {
+          const angle = Math.max(-MAX_LINE_TILT_RADIANS,
+            Math.min(MAX_LINE_TILT_RADIANS, line.angleOffset));
+          const cos = Math.cos(angle);
+          const sin = Math.sin(angle);
+          const planarX = dirX * cos - dirY * sin;
+          const planarY = dirX * sin + dirY * cos;
+          dirX = planarX;
+          dirY = planarY;
         }
         const limitZ = (FAR_END_MIN_Z - this.gripWorld.z) /
           (length * (1 - GRIP_FRACTION));
@@ -504,6 +560,7 @@ export class TrumpetVisualization {
     if (!held) {
       this.blockRegion = null;
       this.stations = null;
+      this.lineProbe = null;
       return;
     }
     const spanFraction = span / VIEW_HEIGHT;
@@ -540,6 +597,19 @@ export class TrumpetVisualization {
     const across = acrossNorm > MIN_AXIS
       ? { x: acrossPlanarX / acrossNorm, y: perpY / acrossNorm }
       : { x: 0, y: 1 };
+    // The horn line probe: the mouth and the PURE geometric screen aim
+    // (angle-true like `across`), so the longest-line search is anchored on
+    // geometry and never chases its own correction.
+    const aimPlanarX = probeAimX / aspect;
+    const aimNorm = Math.hypot(aimPlanarX, probeAimY);
+    this.lineProbe = aimNorm > MIN_AXIS
+      ? {
+          mouth: { x: mouth.x, y: mouth.y, z: 0 },
+          aim: { x: aimPlanarX / aimNorm, y: probeAimY / aimNorm },
+          span: spanFraction,
+          lengthSpans: TRUMPET_LENGTH_EAR_SPANS,
+        }
+      : null;
     this.stations = PIPE_STATION_FRACTIONS.map(fraction => {
       const along = length * fraction;
       const flare = fraction > FLARE_START;
@@ -577,6 +647,15 @@ export class TrumpetVisualization {
     return this.stations;
   }
 
+  // Where the horn line detector searches the image (scene convention), or
+  // null while the trumpet is hidden or floating — an unheld horn is not
+  // being played, so there is no line to find. The tracker probes a fan of
+  // rays from the mouth around this aim and reports the fit the next
+  // update applies.
+  hornLineProbe(): HornLineProbe | null {
+    return this.lineProbe;
+  }
+
   private clearTrails(): void {
     this.trailHistory = [[], [], []];
     this.trails.setEnabled(false);
@@ -590,6 +669,7 @@ export class TrumpetVisualization {
     this.faceSpanMemory = 0;
     this.blockRegion = null;
     this.stations = null;
+    this.lineProbe = null;
     this.clearTrails();
   }
 }

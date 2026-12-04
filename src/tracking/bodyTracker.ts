@@ -415,11 +415,15 @@ export class BodyTracker {
       }, timestampMs);
     }
     // The PROPERLY tracked hand: when the Hand Landmarker sees this hand,
-    // ALL 21 of its landmarks are converted, ATTACHED to the pose model's
-    // wrist — the two models disagree slightly, so the whole hand is
-    // translated until its own wrist landmark sits exactly on the pose
-    // wrist (depth included: hand-landmark z is wrist-relative already) —
-    // then stabilized, and ride along on the pose for the visualization.
+    // ALL 21 of its landmarks are converted and ATTACHED to the pose model's
+    // wrist — the two models disagree slightly, so each landmark is kept as
+    // its OFFSET from the hand's own wrist landmark, stabilized in that
+    // wrist-relative space, and planted on the pose wrist (depth included:
+    // hand-landmark z is wrist-relative already). The wrist landmark's
+    // offset is zero by construction, so the hand's wrist sits EXACTLY on
+    // the arm's wrist — stabilizing absolute positions instead lets two
+    // slack ropes (the pose wrist's and the hand wrist's) disagree by up to
+    // their slack, visibly detaching the drawn hand from the arm.
     const handAnchor = hand?.[HAND_WRIST];
     const handWristScene = handAnchor
       ? toScenePoint({ x: handAnchor.x, y: handAnchor.y, z: 0 })
@@ -427,11 +431,16 @@ export class BodyTracker {
     const handPoints = hand && handWristScene
       ? hand.map((landmark, landmarkIndex) => {
         const point = toScenePoint({ x: landmark.x, y: landmark.y, z: 0 });
-        point.x += wrist.x - handWristScene.x;
-        point.y += wrist.y - handWristScene.y;
-        point.z = wrist.z + landmark.z;
-        return this.stabilize(
-          `${side}-hand-${landmarkIndex}`, HAND_SLACK, point, timestampMs);
+        const offset = this.stabilize(`${side}-hand-${landmarkIndex}`, HAND_SLACK, {
+          x: point.x - handWristScene.x,
+          y: point.y - handWristScene.y,
+          z: landmark.z,
+        }, timestampMs);
+        return {
+          x: wrist.x + offset.x,
+          y: wrist.y + offset.y,
+          z: wrist.z + offset.z,
+        };
       })
       : undefined;
     const handPoint = (index: number): ScenePoint | null =>

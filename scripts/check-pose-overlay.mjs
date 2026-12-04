@@ -6,7 +6,9 @@
 // keypoints, scene points mapped back through toScenePoint), reaching above
 // a tracked face by the ear-span head-top allowance, padded and
 // clamped to the frame, plus one gold box at the VALVE BLOCK exactly where
-// the press tracker samples the video (filled while pressed), cleared with
+// the press tracker samples the video (filled while pressed), plus — only
+// while capture recording is on — a dashed gold box at the CAPTURE CROP,
+// identical to the captureRect the saved images use, cleared with
 // nothing tracked, and untouched while the video has no dimensions. Stub
 // canvas recording its 2D calls — no DOM, no webcam, no Babylon.
 
@@ -19,6 +21,7 @@ const context = vm.createContext({});
 for (const module of [
   '../src/tracking/bodyPose.ts',
   '../src/tracking/valveButtonTracker.ts',
+  '../src/ui/valveCapture.ts', // captureRect for the capture-crop box
   '../src/ui/poseOverlay.ts',
 ]) {
   const source = readFileSync(new URL(module, import.meta.url), 'utf8');
@@ -34,20 +37,26 @@ const context2d = {
   clearRect: (...args) => calls.push(['clearRect', '', ...args]),
   strokeRect: (...args) => calls.push(['strokeRect', context2d.strokeStyle, ...args]),
   fillRect: (...args) => calls.push(['fillRect', context2d.fillStyle, ...args]),
+  setLineDash: dash => calls.push(['setLineDash', JSON.stringify(dash)]),
 };
 const canvas = { width: 300, height: 150, getContext: () => context2d };
 const video = { videoWidth: 0, videoHeight: 0 };
 context.canvas = canvas;
 context.video = video;
 vm.runInContext('globalThis.overlay = new PoseOverlay(canvas, video)', context);
-const update = (arms, face = null, region = null, pressed = false, stations = null) => {
+const update = (
+  arms, face = null, region = null, pressed = false, stations = null,
+  recording = false,
+) => {
   context.armsValue = arms;
   context.faceValue = face;
   context.regionValue = region;
   context.pressedValue = pressed;
   context.stationsValue = stations;
+  context.recordingValue = recording;
   vm.runInContext(
-    'overlay.update(armsValue, faceValue, regionValue, pressedValue, stationsValue)',
+    'overlay.update(armsValue, faceValue, regionValue, pressedValue, ' +
+    'stationsValue, recordingValue)',
     context);
 };
 const CYAN = '79, 217, 224';
@@ -159,6 +168,40 @@ update([arm], face, blockRegion, false);
 assert.equal(boxes('fillRect', GOLD).length, 0,
   'A released block leaves its box unfilled');
 
+// The CAPTURE CROP: while capture recording is on, one dashed gold box
+// drawn exactly where the capture tool crops its images — the SAME
+// captureRegion + captureHand + captureRect the saved PNGs use, so the
+// preview box is the saved image. The test arm is the LEFT side (tracked,
+// so the region counts), and no valve hand contributes here: the expected
+// crop is the region's own (the hand expansion and the stale-region gate
+// are covered by the capture check).
+const expectedCrop = vm.runInContext(
+  'captureRect(regionValue, null, 640, 360)', context);
+assert.ok(expectedCrop, 'The capture crop exists for the test region');
+calls.length = 0;
+update([arm], face, blockRegion, false, null, true);
+const captureBoxes = calls.filter(call =>
+  call[0] === 'strokeRect' && String(call[1]).includes('0.7'));
+assert.equal(captureBoxes.length, 1, 'Recording draws one capture-crop box');
+assert.ok(
+  Math.abs(captureBoxes[0][2] - expectedCrop.left) < 1e-9 &&
+  Math.abs(captureBoxes[0][3] - expectedCrop.top) < 1e-9 &&
+  Math.abs(captureBoxes[0][4] - expectedCrop.width) < 1e-9 &&
+  Math.abs(captureBoxes[0][5] - expectedCrop.height) < 1e-9,
+  'The capture box IS the saved crop: identical captureRect geometry');
+assert.ok(calls.some(call => call[0] === 'setLineDash' && call[1] !== '[]'),
+  'The capture box draws dashed');
+calls.length = 0;
+update([arm], face, blockRegion, false, null, false);
+assert.equal(calls.filter(call =>
+  call[0] === 'strokeRect' && String(call[1]).includes('0.7')).length, 0,
+  'Not recording draws no capture box');
+calls.length = 0;
+update([{ ...arm, coasted: true }], face, blockRegion, false, null, true);
+assert.equal(calls.filter(call =>
+  call[0] === 'strokeRect' && String(call[1]).includes('0.7')).length, 0,
+  'A coasted left arm is a stale grip: its region anchors no capture box');
+
 // The PIPE STATIONS: a fainter gold box per station, exactly the video
 // region the pipe detector samples across the tube (ear-span sizes scaled
 // by the frame height).
@@ -196,5 +239,6 @@ console.log('Pose overlay checks passed: the detection-area box drawn on the vid
   'all tracked arm joints and face keypoints, reaching above the face for the top of the ' +
   'head, padded, clamped to the frame, one gold box at ' +
   'the sampled valve block (filled while pressed), fainter gold boxes at the ' +
-  'sampled pipe stations, cleared when nothing is ' +
+  'sampled pipe stations, a dashed gold box at the capture crop only while recording ' +
+  '(identical to the saved captureRect), cleared when nothing is ' +
   'tracked, and idle without video dimensions.');
