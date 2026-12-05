@@ -6,7 +6,8 @@
 // brightness profile shifting ALONG the press direction against a learned
 // released reference — hysteresis holds a press, upward motion never
 // presses, the reference freezes while pressed and adapts only at rest,
-// lighting changes read as no motion, and a frame gap re-adopts.
+// lighting changes read as no motion, a frame gap re-adopts, and the
+// travel reads BETWEEN bins (equiangular SAD-valley interpolation).
 // Synthetic profiles — no webcam, no canvas, no Babylon.
 
 import assert from 'node:assert/strict';
@@ -38,6 +39,8 @@ const update = centre => {
 // The first sight adopts the released reference: nothing is pressed.
 assert.equal(update(12), false, 'The first profile teaches the reference');
 assert.equal(update(12), false, 'A resting button does not press');
+// At a perfect rest match the sub-bin refinement is EXACTLY zero: both
+// SAD neighbours score the same sum of adjacent differences.
 assert.ok(Math.abs(detector.shiftSpans) < 1e-9, 'Rest reads as zero travel');
 
 // The bump travelling along the press direction presses the valve.
@@ -76,7 +79,19 @@ assert.equal(detector.update(profile(18), BIN_SPANS, time), false,
 assert.equal(update(18), false, 'The new rest does not press');
 assert.equal(update(21), true, 'A press from the new rest reads normally');
 
+// SUB-BIN travel: a bump landing half-way BETWEEN bins reads a fractional
+// shift — the equiangular valley interpolation — instead of snapping to a
+// whole bin (the two whole-bin neighbours tie, so the true travel is 0.5).
+time += 5000; // fresh reference at a new rest
+assert.equal(detector.update(profile(12), BIN_SPANS, time), false,
+  'The sub-bin test adopts a fresh reference');
+assert.equal(update(12.5), false, 'A half-bin travel is nowhere near a press');
+assert.ok(detector.shiftSpans > 0.25 * BIN_SPANS &&
+  detector.shiftSpans < 0.75 * BIN_SPANS,
+  'A half-bin travel reads as a fractional shift, not a whole-bin snap');
+
 console.log('Valve block tracker checks passed: whole-block presses as profile travel ' +
   'along the press direction against a learned released reference, hysteresis holds, ' +
   'upward motion ignored, the reference frozen while pressed, lighting changes read as ' +
-  'no motion, and frame gaps re-adopting the reference.');
+  'no motion, frame gaps re-adopting the reference, exact zero at rest, and ' +
+  'sub-bin travel between whole bins.');

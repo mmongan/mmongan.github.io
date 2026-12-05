@@ -8,10 +8,7 @@
 // (wrist→palm) — with a slow blend, then REFITS every tracked pose onto
 // those bones: the shoulder anchors the chain, and each joint keeps its
 // tracked DIRECTION while taking the learned LENGTH. Directions stay
-// responsive; lengths cannot jitter. FINGERS are deliberately NOT
-// length-constrained — fingertips bend, so their wrist distance genuinely
-// changes — they instead translate with the wrist's correction so the hand
-// stays attached. Pure and dependency-free so the
+// responsive; lengths cannot jitter. Pure and dependency-free so the
 // standalone check can drive it with synthetic poses.
 
 import type { ArmPose, ScenePoint, Side } from './bodyPose';
@@ -80,20 +77,7 @@ export class ArmSkeleton {
     const elbow = refit(pose.shoulder, pose.shoulder, pose.elbow, bones.upperArm);
     const wrist = refit(elbow, pose.elbow, pose.wrist, bones.forearm);
     const palm = refit(wrist, pose.wrist, pose.palm, bones.hand);
-    // Fingers articulate freely but stay attached: they translate with the
-    // wrist's correction.
-    const dx = wrist.x - pose.wrist.x;
-    const dy = wrist.y - pose.wrist.y;
-    const dz = wrist.z - pose.wrist.z;
-    const carry = (point: ScenePoint): ScenePoint =>
-      ({ x: point.x + dx, y: point.y + dy, z: point.z + dz });
-    return {
-      ...pose, elbow, wrist, palm,
-      thumb: carry(pose.thumb),
-      index: carry(pose.index),
-      pinky: carry(pose.pinky),
-      hand: pose.hand?.map(carry),
-    };
+    return { ...pose, elbow, wrist, palm };
   }
 
   forget(): void {

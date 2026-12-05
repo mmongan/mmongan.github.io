@@ -2,16 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Scene-space body types and the single place MediaPipe's image coordinates
-// are converted into them. There is deliberately NO separate hand-tracking
-// model in this app — a playing grip wrapped around an instrument is
-// exactly what a hand tracker loses — so each arm is tracked from the body
-// pose alone: SHOULDER, ELBOW, WRIST, PALM, plus the THUMB, INDEX, and
-// PINKY finger points BlazePose itself provides. MediaPipe image landmarks are normalized [0,1] with y
-// DOWN and are NOT mirrored; the app shows a selfie view (the preview video
-// is mirrored in CSS), so the x mirror happens here, once. Scene space is x
-// right, y up, both centred in [-0.5, 0.5] across the mirrored camera view.
-// This module stays dependency-free so the standalone checks can run it
-// directly with synthetic frames.
+// are converted into them. There is deliberately NO hand or finger tracking
+// in this app — a playing grip wrapped around an instrument is exactly what
+// a hand tracker loses — so each arm is tracked from the body pose alone:
+// SHOULDER, ELBOW, WRIST, and the PALM derived FROM THE ARM (its reach past
+// the wrist along the forearm). MediaPipe image landmarks are normalized
+// [0,1] with y DOWN and are NOT mirrored; the app shows a selfie view (the
+// preview video is mirrored in CSS), so the x mirror happens here, once.
+// Scene space is x right, y up, both centred in [-0.5, 0.5] across the
+// mirrored camera view. This module stays dependency-free so the standalone
+// checks can run it directly with synthetic frames.
 
 export interface ScenePoint {
   x: number;
@@ -22,7 +22,7 @@ export interface ScenePoint {
 export type Side = 'left' | 'right';
 
 export const ARM_POINT_KEYS = [
-  'shoulder', 'elbow', 'wrist', 'palm', 'thumb', 'index', 'pinky',
+  'shoulder', 'elbow', 'wrist', 'palm',
 ] as const;
 
 export interface ArmPose {
@@ -31,14 +31,11 @@ export interface ArmPose {
   elbow: ScenePoint;
   wrist: ScenePoint;
   palm: ScenePoint;
-  thumb: ScenePoint;
-  index: ScenePoint;
-  pinky: ScenePoint;
-  // The FULL tracked hand when the Hand Landmarker sees it: all 21 hand
-  // landmarks in scene convention (Hand Landmarker indexing), so the
-  // visualization can draw real fingers. Absent when only the body pose
-  // sees the hand (or while coasting).
-  hand?: ScenePoint[];
+  // True when the wrist landmark was actually SEEN this frame; false when
+  // the wrist rides the remembered forearm offset (an instrument-obscured
+  // hand). Consumers that need the hand genuinely IN VIEW — the capture
+  // tool's region gate — check this rather than mere tracked-ness.
+  wristSeen?: boolean;
   timestampMs: number;
   // Set on poses predicted through a brief occlusion (see armCoasting.ts):
   // the tracker did not see this arm this frame. Consumers render these as
@@ -46,17 +43,33 @@ export interface ArmPose {
   coasted?: boolean;
 }
 
-// The detected face: BlazeFace's six keypoints in the same scene convention
-// as arm points — right eye, left eye, nose tip, mouth centre, right ear
-// tragion, left ear tragion.
+// The tracked face: six canonical keypoints in the same scene convention as
+// arm points, DERIVED from the Face Landmarker's mesh — right eye, left eye
+// (the true IRIS centres), nose tip, mouth centre (the inner-lip midpoint),
+// right ear, left ear (the face oval's ear-level edges, the old detector's
+// tragions' counterparts, so the ear-span ruler keeps its meaning).
 export const FACE_KEYPOINT_COUNT = 6;
+export const FACE_RIGHT_EYE = 0;
+export const FACE_LEFT_EYE = 1;
 export const FACE_NOSE = 2;
 export const FACE_MOUTH = 3;
 export const FACE_RIGHT_EAR = 4;
 export const FACE_LEFT_EAR = 5;
 
+// The REAL outlines of the tracked face, traced from the face mesh: ordered
+// closed rings in scene convention (the first point is not repeated), for
+// the face drawing to lie exactly on the camera image.
+export interface FaceContours {
+  oval: ScenePoint[];
+  rightEye: ScenePoint[];
+  leftEye: ScenePoint[];
+  // The lips come as rings (outer and inner).
+  lips: ScenePoint[][];
+}
+
 export interface FacePose {
   keypoints: ScenePoint[];
+  contours: FaceContours;
   mouth: ScenePoint;
   timestampMs: number;
 }
@@ -150,6 +163,183 @@ export class PointStabilizer {
   }
 }
 
+// Orders a face feature's connection list into closed rings, so no
+// contour's landmark indices are ever hardcoded. The landmarker's static
+// lists are DIRECTED EDGES, and not every feature is listed as one cycle:
+// each eye and each lip ring come as TWO open arcs sharing their endpoints
+// (upper and lower lid, upper and lower lip), which a directed walk would
+// split — dropping one arc and leaving the other open. The walk is
+// therefore UNDIRECTED, consuming each edge once: shared-endpoint arcs
+// merge into one closed ring, while true cycles (the face oval, the iris
+// rims) walk unchanged. Each ring is ordered edge-to-edge and closes back
+// onto its first point (which is not repeated).
+export const connectionRings = (
+  connections: ReadonlyArray<{ start: number; end: number }>,
+): number[][] => {
+  const adjacency = new Map<number, number[]>();
+  const add = (a: number, b: number): void => {
+    const list = adjacency.get(a);
+    if (list) list.push(b);
+    else adjacency.set(a, [b]);
+  };
+  for (const edge of connections) {
+    add(edge.start, edge.end);
+    add(edge.end, edge.start);
+  }
+  const edgeKey = (a: number, b: number): string =>
+    a <= b ? `${a}:${b}` : `${b}:${a}`;
+  const used = new Set<string>();
+  const visited = new Set<number>();
+  const rings: number[][] = [];
+  for (const edge of connections) {
+    if (visited.has(edge.start)) continue;
+    const ring: number[] = [];
+    let node = edge.start;
+    while (!visited.has(node)) {
+      visited.add(node);
+      ring.push(node);
+      const neighbour = (adjacency.get(node) ?? [])
+        .find(other => !used.has(edgeKey(node, other)));
+      if (neighbour === undefined) break;
+      used.add(edgeKey(node, neighbour));
+      node = neighbour;
+    }
+    if (ring.length > 1) rings.push(ring);
+  }
+  return rings;
+};
+
+// THE FACE FRAME: eye-and-nose-anchored coordinates for the face points an
+// instrument can cover — THE EYES AND THE NOSE are the features a horn at
+// the lips never hides and the trackers hold most reliably, so FACE
+// ORIENTATION NEVER REQUIRES THE MOUTH OR THE EARS. Origin at the eye
+// midpoint, the first axis along the eye line, the second its perpendicular
+// SIGNED TOWARD THE NOSE (+above is always face-down — the nose orients the
+// frame, so no sign convention, latch, or deadband is needed), both scaled
+// by the eye span — a seat expressed here survives the head turning,
+// tilting, and scaling. Null when the eyes merge (a profile view) or the
+// nose projects onto the eye line (an unorientable extreme pitch).
+export interface HeadFrame {
+  originX: number;
+  originY: number;
+  axisX: number;
+  axisY: number;
+  span: number;
+}
+
+// The least perpendicular nose offset (in eye spans) that still orients the
+// frame: a real nose sits well over half a span below the eye line, so only
+// an extreme pitch ever comes near this.
+export const FACE_FRAME_MIN_NOSE_SPANS = 0.02;
+
+export function faceFrame(
+  rightEye: ScenePoint, leftEye: ScenePoint, nose: ScenePoint,
+): HeadFrame | null {
+  const dx = leftEye.x - rightEye.x;
+  const dy = leftEye.y - rightEye.y;
+  const span = Math.hypot(dx, dy);
+  if (span < 1e-6) return null;
+  const originX = (rightEye.x + leftEye.x) / 2;
+  const originY = (rightEye.y + leftEye.y) / 2;
+  let axisX = dx / span;
+  let axisY = dy / span;
+  // The nose's perpendicular offset in the unflipped frame decides the
+  // sign: +above must point from the eye line toward the nose (face-down).
+  const noseAbove =
+    -(nose.x - originX) * axisY + (nose.y - originY) * axisX;
+  if (Math.abs(noseAbove) < span * FACE_FRAME_MIN_NOSE_SPANS) return null;
+  if (noseAbove < 0) {
+    axisX = -axisX;
+    axisY = -axisY;
+  }
+  return { originX, originY, axisX, axisY, span };
+}
+
+// A point's SEAT in the head frame — ear-span units along the ear line and
+// its perpendicular — and the seat placed back into scene space.
+export interface HeadSeat {
+  along: number;
+  above: number;
+}
+
+export function toHeadSeat(frame: HeadFrame, point: ScenePoint): HeadSeat {
+  const px = point.x - frame.originX;
+  const py = point.y - frame.originY;
+  return {
+    along: (px * frame.axisX + py * frame.axisY) / frame.span,
+    above: (-px * frame.axisY + py * frame.axisX) / frame.span,
+  };
+}
+
+export function fromHeadSeat(
+  frame: HeadFrame, seat: HeadSeat, z: number,
+): ScenePoint {
+  return {
+    x: frame.originX + (seat.along * frame.axisX - seat.above * frame.axisY) *
+      frame.span,
+    y: frame.originY + (seat.along * frame.axisY + seat.above * frame.axisX) *
+      frame.span,
+    z,
+  };
+}
+
+// THE MOUTH CALCULATED FROM THE EYES AND THE NOSE: anatomically, the
+// nose-tip→mouth drop is a fixed fraction of the eye-line→nose-tip drop, so
+// the canonical mouth is the nose's seat with its drop below the eye line
+// scaled by this factor — the along-offset preserved (a turned head's nose
+// swings farther sideways than the lip column under it). No mouth
+// measurement is ever needed: the eyes and the nose place it, and the seat
+// memory refines the placement per face while the lips are seen clear.
+export const NOMINAL_MOUTH_NOSE_FACTOR = 1.65;
+
+export function nominalMouth(frame: HeadFrame, nose: ScenePoint): ScenePoint {
+  const seat = toHeadSeat(frame, nose);
+  return fromHeadSeat(frame, {
+    along: seat.along,
+    above: seat.above * NOMINAL_MOUTH_NOSE_FACTOR,
+  }, nose.z);
+}
+
+// SEAT MEMORY for the face points a held instrument covers: while a point
+// is CLEAR, learn() blends its head-frame seat slowly and passes the live
+// measurement through; while it is OCCLUDED (a mouthpiece on the lips),
+// place() returns the remembered seat in the CURRENT head frame — the point
+// rides the head, which the upper face keeps tracking reliably, instead of
+// wobbling with the occluder. A point never seen clear passes through
+// unchanged.
+export class HeadSeatMemory {
+  private seats = new Map<string, HeadSeat>();
+
+  constructor(private blend = 0.2) {}
+
+  learn(key: string, frame: HeadFrame, point: ScenePoint): ScenePoint {
+    const seat = toHeadSeat(frame, point);
+    const held = this.seats.get(key);
+    if (held) {
+      held.along += (seat.along - held.along) * this.blend;
+      held.above += (seat.above - held.above) * this.blend;
+    } else {
+      this.seats.set(key, seat);
+    }
+    return point;
+  }
+
+  place(key: string, frame: HeadFrame, point: ScenePoint): ScenePoint {
+    const held = this.seats.get(key);
+    return held ? fromHeadSeat(frame, held, point.z) : point;
+  }
+
+  // Whether a seat was ever learned: callers with a better prior than the
+  // live point (the nose-derived nominal mouth) check before place().
+  has(key: string): boolean {
+    return this.seats.has(key);
+  }
+
+  forget(): void {
+    this.seats.clear();
+  }
+}
+
 // Per-side smoothing of a whole arm, with the same timestamp-keyed blend.
 export class ArmSmoother {
   private previous = new Map<Side, ArmPose>();
@@ -170,25 +360,12 @@ export class ArmSmoother {
         y: prior.y + (point.y - prior.y) * alpha,
         z: prior.z + (point.z - prior.z) * alpha,
       });
-      const wrist = blend(pose.wrist, last.wrist);
-      // The full tracked hand rides the wrist's smoothing correction instead
-      // of blending per landmark: its points arrive as stabilized offsets
-      // planted on the wrist, so translating the whole hand keeps its own
-      // wrist landmark EXACTLY on the smoothed wrist.
-      const dx = wrist.x - pose.wrist.x;
-      const dy = wrist.y - pose.wrist.y;
-      const dz = wrist.z - pose.wrist.z;
       result = {
         ...pose,
         shoulder: blend(pose.shoulder, last.shoulder),
         elbow: blend(pose.elbow, last.elbow),
-        wrist,
+        wrist: blend(pose.wrist, last.wrist),
         palm: blend(pose.palm, last.palm),
-        thumb: blend(pose.thumb, last.thumb),
-        index: blend(pose.index, last.index),
-        pinky: blend(pose.pinky, last.pinky),
-        hand: pose.hand?.map(point =>
-          ({ x: point.x + dx, y: point.y + dy, z: point.z + dz })),
       };
     }
     this.previous.set(pose.side, result);

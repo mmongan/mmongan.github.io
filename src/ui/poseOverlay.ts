@@ -8,10 +8,17 @@
 // glance what the pose detection is working with, plus the VALVE BUTTON
 // POSITION: one gold
 // box over the whole block of valve buttons, exactly where the press
-// tracker samples the video (filled while the block reads pressed), the
-// PIPE STATIONS: a fainter
-// gold box where the pipe detector samples across the tube, and — while
-// capture recording is on — the CAPTURE CROP: a dashed gold box exactly
+// tracker samples the video (filled while the block reads pressed), plus
+// the DETECTED INSTRUMENT: a gold CONE from the mouth to the bell — its
+// apex at the mouth, its axis the detected horn line drawn as far as the
+// detector saw it, its rim the measured bell while seen and the nominal
+// bell width otherwise — plus the DETECTED TUBES (the trumpet's measured
+// parallel bundle, each tube a fainter gold segment at its own offsets
+// across the line) — with the BELL
+// SEARCH PATCH outlined at the trumpet's fixed length along the line
+// (exactly the end patch the detector
+// hunts for the bell's ellipse in) — and —
+// while capture recording is on — the CAPTURE CROP: a dashed gold box exactly
 // where the capture tool crops its images (the same captureRect the saved
 // PNGs use, so the preview box IS the saved image). The overlay
 // canvas sits exactly on
@@ -24,17 +31,34 @@ import type { ArmPose, FacePose, ScenePoint } from '../tracking/bodyPose';
 import {
   ARM_POINT_KEYS, FACE_LEFT_EAR, FACE_RIGHT_EAR, toScenePoint,
 } from '../tracking/bodyPose';
-import type { PipeStation, ValveBlockRegion } from '../body/trumpetVisualization';
-import { REGION_HEIGHT_SPANS } from '../tracking/valveButtonTracker';
-import { captureHand, captureRect, captureRegion } from './valveCapture';
+import type {
+  HornLineFit, HornLineProbe, ValveBlockRegion,
+} from '../body/trumpetVisualization';
+import {
+  LINE_BELL_ACROSS_SPANS, LINE_BELL_SLICE_SPANS, LINE_BELL_SLICES,
+} from '../tracking/hornLineTracker';
+import { valveBlockRect } from '../tracking/valveButtonTracker';
+import { captureRect } from './valveCapture';
 
 // The arm visualization's cyan: this box belongs to the body tracking.
 const STROKE_STYLE = 'rgba(79, 217, 224, 0.9)';
 // The trumpet's gold: these boxes belong to the valve press tracking.
 const VALVE_STROKE_STYLE = 'rgba(217, 164, 65, 0.9)';
 const VALVE_FILL_STYLE = 'rgba(217, 164, 65, 0.35)';
-// Fainter gold: the pipe stations, where the pipe detector samples.
-const PIPE_STROKE_STYLE = 'rgba(217, 164, 65, 0.45)';
+// Gold line: the DETECTED INSTRUMENT, drawn from the mouth along the
+// detected horn line as far as the detector saw it, with the DETECTED BELL
+// as an ellipse ring at its far end — a rim seen from the side, squashed
+// along the line.
+const HORN_LINE_STROKE_STYLE = 'rgba(217, 164, 65, 0.8)';
+// Fainter gold: the DETECTED TUBES — the trumpet's parallel bundle
+// (leadpipe, tuning-slide return, bell tube) measured across the line,
+// each drawn as a segment at its own offsets under the main cone.
+const HORN_TUBE_STROKE_STYLE = 'rgba(217, 164, 65, 0.65)';
+const HORN_BELL_SQUASH = 0.35;
+// The cone rim's width when no bell was measured this frame: a trumpet
+// bell's nominal diameter in ear spans (~12 cm against the ~14 cm span, and
+// mid-range of the detector's LINE_BELL_MIN/MAX_WIDTH_SPANS gate).
+const HORN_CONE_WIDTH_SPANS = 0.7;
 // Dashed gold: the capture crop, exactly what a saved image will show.
 const CAPTURE_STROKE_STYLE = 'rgba(217, 164, 65, 0.7)';
 const CAPTURE_DASH: readonly number[] = [8, 6];
@@ -59,7 +83,8 @@ export class PoseOverlay {
     arms: ArmPose[], face: FacePose | null,
     valveRegion: ValveBlockRegion | null = null,
     valvePressed = false,
-    pipeStations: PipeStation[] | null = null,
+    hornProbe: HornLineProbe | null = null,
+    hornFit: HornLineFit | null = null,
     captureRecording = false,
   ): void {
     const context = this.context;
@@ -74,26 +99,131 @@ export class PoseOverlay {
     context.clearRect(0, 0, width, height);
     this.drawBodyBox(context, arms, face, width, height);
     this.drawValveBlock(context, valveRegion, valvePressed, width, height);
-    this.drawPipeStations(context, pipeStations, width, height);
+    this.drawHornLine(context, hornProbe, hornFit, width, height);
     if (captureRecording) {
-      this.drawCaptureBox(context, valveRegion, arms, face, width, height);
+      this.drawCaptureBox(context, arms, face, hornProbe, hornFit, width, height);
+    }
+  }
+
+  // The DETECTED INSTRUMENT: a gold CONE from the MOUTH to the BELL — its
+  // apex at the mouth (the horn starts at the lips), its axis the probe's
+  // geometric aim rotated by the fit's tracked angle (the same component
+  // rotation the drawn horn applies) drawn as far as the detector saw the
+  // line, and its rim the MEASURED BELL while seen (its center along and
+  // across the line, its measured width) or the line's far end at the
+  // nominal bell width otherwise — plus the DETECTED TUBES: the measured
+  // parallel bundle, each a fainter gold segment at its own offsets across
+  // the line — with the BELL SEARCH PATCH outlined at the far end. Drawn
+  // only while a horn line is seen.
+  private drawHornLine(
+    context: CanvasRenderingContext2D, probe: HornLineProbe | null,
+    fit: HornLineFit | null, width: number, height: number,
+  ): void {
+    if (!probe || !fit?.seen) return;
+    const spanPixels = probe.span * height;
+    const aimX = -probe.aim.x * width;
+    const aimY = -probe.aim.y * height;
+    const aimLength = Math.hypot(aimX, aimY);
+    if (!(spanPixels > 0) || aimLength < 1e-6 || !(fit.lengthSpans > 0)) return;
+    const cos = Math.cos(fit.angleOffset);
+    const sin = Math.sin(fit.angleOffset);
+    const dirX = (aimX * cos - aimY * sin) / aimLength;
+    const dirY = (aimX * sin + aimY * cos) / aimLength;
+    const mouth = toScenePoint(probe.mouth);
+    const startX = mouth.x * width;
+    const startY = mouth.y * height;
+    const reach = fit.lengthSpans * spanPixels;
+    context.lineWidth = Math.max(MIN_STROKE_PX, width * STROKE_FRACTION);
+    context.strokeStyle = HORN_LINE_STROKE_STYLE;
+    context.beginPath();
+    context.moveTo(startX, startY);
+    context.lineTo(startX + dirX * reach, startY + dirY * reach);
+    context.stroke();
+    // THE CONE: two edges from the mouth apex out to the bell rim's ends —
+    // the rim is the MEASURED BELL while seen (its center sits
+    // bellAlongSpans along and bellOffsetSpans across the line, its width
+    // the measured diameter), and otherwise the line's far end at the
+    // nominal bell width, so the cone always closes on the bell.
+    const measured = fit.bellSeen === true &&
+      (fit.bellAlongSpans ?? 0) > 0 && (fit.bellWidthSpans ?? 0) > 0;
+    const rimAlong = (measured ? fit.bellAlongSpans ?? 0 : fit.lengthSpans) *
+      spanPixels;
+    const rimOffset = (measured ? fit.bellOffsetSpans ?? 0 : 0) * spanPixels;
+    const rimHalf = ((measured ? fit.bellWidthSpans ?? 0
+      : HORN_CONE_WIDTH_SPANS) / 2) * spanPixels;
+    const rimX = startX + dirX * rimAlong - dirY * rimOffset;
+    const rimY = startY + dirY * rimAlong + dirX * rimOffset;
+    context.beginPath();
+    context.moveTo(startX, startY);
+    context.lineTo(rimX - dirY * rimHalf, rimY + dirX * rimHalf);
+    context.moveTo(startX, startY);
+    context.lineTo(rimX + dirY * rimHalf, rimY - dirX * rimHalf);
+    context.stroke();
+    // THE TUBES: the trumpet's measured parallel bundle emanating from the
+    // mouth — each tube a fainter gold segment from its start to its end
+    // along the line, at its measured offsets across it (+offset maps to
+    // (−dirY, dirX), exactly like the bell rim's offset). Empty while the
+    // line is merely held, so only fresh measurements draw.
+    const tubes = fit.tubes ?? [];
+    if (tubes.length > 0) {
+      context.lineWidth =
+        Math.max(MIN_STROKE_PX, width * STROKE_FRACTION * 0.75);
+      context.strokeStyle = HORN_TUBE_STROKE_STYLE;
+      context.beginPath();
+      for (const tube of tubes) {
+        context.moveTo(
+          startX + (dirX * tube.startSpans -
+            dirY * tube.startOffsetSpans) * spanPixels,
+          startY + (dirY * tube.startSpans +
+            dirX * tube.startOffsetSpans) * spanPixels);
+        context.lineTo(
+          startX + (dirX * tube.endSpans -
+            dirY * tube.endOffsetSpans) * spanPixels,
+          startY + (dirY * tube.endSpans +
+            dirX * tube.endOffsetSpans) * spanPixels);
+      }
+      context.stroke();
+      context.lineWidth = Math.max(MIN_STROKE_PX, width * STROKE_FRACTION);
+      context.strokeStyle = HORN_LINE_STROKE_STYLE;
+    }
+    // THE BELL SEARCH PATCH: an outlined box at the trumpet's FIXED length
+    // along the detected line, exactly the end patch the detector hunts for
+    // the bell's ellipse in — the across-slices straddle the fixed length
+    // (the bell's one possible place) along the line, the bell profile's
+    // full reach across it — oriented along the detected line.
+    const alongHalf =
+      ((LINE_BELL_SLICES - 1) / 2) * LINE_BELL_SLICE_SPANS * spanPixels;
+    const acrossHalf = (LINE_BELL_ACROSS_SPANS / 2) * spanPixels;
+    const patchAlong = probe.lengthSpans * spanPixels;
+    context.save();
+    context.translate(startX + dirX * patchAlong, startY + dirY * patchAlong);
+    context.rotate(Math.atan2(dirY, dirX));
+    context.strokeRect(-alongHalf, -acrossHalf, 2 * alongHalf, 2 * acrossHalf);
+    context.restore();
+    // THE DETECTED BELL: an ellipse ring at the measured bell — the cone's
+    // rim center and half-width, squashed along the line like a rim seen
+    // from the side. The horn runs mouth → hands → bell.
+    if (measured) {
+      context.beginPath();
+      context.ellipse(rimX, rimY, rimHalf * HORN_BELL_SQUASH, rimHalf,
+        Math.atan2(dirY, dirX), 0, Math.PI * 2);
+      context.stroke();
     }
   }
 
   // The capture crop: a dashed gold box exactly where the capture tool will
-  // crop its next image — the SAME captureRegion + captureHand + captureRect
-  // the saved PNGs use (the region counts only with the left arm tracked
-  // this frame; expanded over the tracked right hand, which alone anchors
-  // the crop otherwise), so what the box frames is what the training image
-  // shows. Drawn only while capture recording is on.
+  // crop its next image — the SAME captureRect the saved PNGs use (the
+  // valve-caps window on the exact detected horn line while seen; the box
+  // below an in-view right palm or above an in-view left palm otherwise),
+  // so what the box frames is what the training image shows. Drawn only
+  // while capture recording is on.
   private drawCaptureBox(
-    context: CanvasRenderingContext2D, rawRegion: ValveBlockRegion | null,
+    context: CanvasRenderingContext2D,
     arms: ArmPose[], face: FacePose | null,
+    hornProbe: HornLineProbe | null, hornFit: HornLineFit | null,
     width: number, height: number,
   ): void {
-    const region = captureRegion(arms, rawRegion);
-    const hand = captureHand(arms, face, region, width / height);
-    const rect = captureRect(region, hand, width, height);
+    const rect = captureRect(arms, face, hornProbe, hornFit, width, height);
     if (!rect) return;
     context.lineWidth = Math.max(MIN_STROKE_PX, width * STROKE_FRACTION * 0.75);
     context.strokeStyle = CAPTURE_STROKE_STYLE;
@@ -156,45 +286,23 @@ export class PoseOverlay {
   }
 
   // The valve block position: ONE gold box over all the valve buttons,
-  // exactly the video region the press tracker samples (sized against the
-  // ear-span ruler), filled while the block reads pressed.
+  // exactly the video region the press tracker samples — THE SAME
+  // valveBlockRect the tracker reads, rounding, edge clamping, and
+  // too-small rejection included, so the box never shows a region the
+  // tracker is not actually sampling — filled while the block reads
+  // pressed.
   private drawValveBlock(
     context: CanvasRenderingContext2D, region: ValveBlockRegion | null,
     pressed: boolean, width: number, height: number,
   ): void {
     if (!region) return;
+    const rect = valveBlockRect(region, width, height);
+    if (!rect) return;
     context.lineWidth = Math.max(MIN_STROKE_PX, width * STROKE_FRACTION);
     context.strokeStyle = VALVE_STROKE_STYLE;
     context.fillStyle = VALVE_FILL_STYLE;
-    const spanPixels = region.span * height;
-    const boxWidth = spanPixels * region.alongSpans;
-    const boxHeight = spanPixels * REGION_HEIGHT_SPANS;
-    if (!(boxWidth > 0) || !(boxHeight > 0)) return;
-    const image = toScenePoint(region.center);
-    const left = image.x * width - boxWidth / 2;
-    const top = image.y * height - boxHeight / 2;
-    if (pressed) context.fillRect(left, top, boxWidth, boxHeight);
-    context.strokeRect(left, top, boxWidth, boxHeight);
+    if (pressed) context.fillRect(rect.left, rect.top, rect.width, rect.height);
+    context.strokeRect(rect.left, rect.top, rect.width, rect.height);
   }
 
-  // The pipe stations: one fainter gold box per station, exactly the video
-  // region the pipe detector samples across the tube.
-  private drawPipeStations(
-    context: CanvasRenderingContext2D, stations: PipeStation[] | null,
-    width: number, height: number,
-  ): void {
-    if (!stations) return;
-    context.lineWidth = Math.max(1, width * STROKE_FRACTION * 0.5);
-    context.strokeStyle = PIPE_STROKE_STYLE;
-    for (const station of stations) {
-      const spanPixels = station.span * height;
-      const boxWidth = spanPixels * station.alongSpans;
-      const boxHeight = spanPixels * station.acrossSpans;
-      if (!(boxWidth > 0) || !(boxHeight > 0)) continue;
-      const image = toScenePoint(station.center);
-      context.strokeRect(
-        image.x * width - boxWidth / 2, image.y * height - boxHeight / 2,
-        boxWidth, boxHeight);
-    }
-  }
 }

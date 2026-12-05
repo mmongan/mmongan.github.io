@@ -27,9 +27,6 @@ const pose = (elbowX, wristY, side = 'left', wristX = elbowX) => ({
   elbow: { x: elbowX, y: 0, z: 0 },
   wrist: { x: wristX, y: wristY, z: 0 },
   palm: { x: wristX, y: wristY - 0.05, z: 0 },
-  thumb: { x: wristX + 0.02, y: wristY - 0.08, z: 0 },
-  index: { x: wristX, y: wristY - 0.09, z: 0 },
-  pinky: { x: wristX - 0.02, y: wristY - 0.08, z: 0 },
   timestampMs: 0,
 });
 
@@ -51,9 +48,6 @@ assert.ok(Math.abs(fit.wrist.x - learnedUpper) < 1e-12 &&
   Math.abs(fit.wrist.y - -0.2) < 1e-12,
   'The forearm rides the corrected elbow');
 assert.ok(Math.abs(fit.palm.y - -0.25) < 1e-12, 'The hand rides the corrected wrist');
-assert.ok(Math.abs(fit.index.x - fit.wrist.x) < 1e-12 &&
-  Math.abs(fit.index.y - (fit.wrist.y - 0.09)) < 1e-12,
-  'The fingers translate with the corrected wrist, unconstrained in length');
 
 // A REAL direction change passes through immediately: the forearm swings
 // from down to forward, and the refit wrist swings with it at bone length.
@@ -75,9 +69,6 @@ const collapsed = skeleton.constrain({
   elbow: { x: 0.1, y: 0, z: 0 },
   wrist: { x: 0.1, y: -0.2, z: 0 },
   palm: { x: 0.1, y: -0.25, z: 0 },
-  thumb: { x: 0.12, y: -0.28, z: 0 },
-  index: { x: 0.1, y: -0.29, z: 0 },
-  pinky: { x: 0.08, y: -0.28, z: 0 },
   timestampMs: 0,
 });
 assert.ok(Math.abs(collapsed.elbow.x - 0.1) < 1e-12 &&

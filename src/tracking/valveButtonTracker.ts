@@ -12,7 +12,10 @@
 // valve axis. The region is collapsed to a vertical brightness PROFILE
 // (rows ordered along the press direction), compared against a learned
 // RELEASED reference by trying shifts — the best-matching shift IS the
-// block's travel. One pressed finger moves only part of the block, so the
+// block's travel, REFINED BETWEEN BINS by the SAD valley's equiangular
+// interpolation (exact for the V-shaped valley an L1 match makes), so the
+// measured travel moves smoothly instead of stepping a whole bin at a
+// time. One pressed finger moves only part of the block, so the
 // averaged travel reads diluted and the thresholds sit lower than a full
 // valve stroke. The reference adapts only while the block rests near zero
 // shift, freezes while pressed, re-adopts when the content pegs the search
@@ -59,8 +62,8 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 // The exact video rectangle the block region samples (scene → image is
 // toScenePoint's own inverse: 0.5 − coordinate, then scaled to the frame),
 // clamped inside it — or null when the region is too small or off the
-// frame. The capture tool (src/ui/valveCapture.ts) crops its own
-// finger-focused rectangle from the same region.
+// frame. The capture tool (src/ui/valveCapture.ts) crops its own rectangle
+// from the tracked hands instead.
 export interface RegionRect {
   left: number;
   top: number;
@@ -88,7 +91,7 @@ export function valveBlockRect(
 // Zero-mean, deviation-normalized copy: lighting and exposure changes
 // cannot imitate motion, and a flat (textureless) profile becomes all
 // zeros, which matches every shift equally and reads as no motion. Shared
-// with the pipe detector, which normalizes its cross-tube profiles the
+// with the horn line detector, which normalizes its cross-ray profiles the
 // same way.
 export const normalizeProfile = (profile: readonly number[]): number[] => {
   let mean = 0;
@@ -125,6 +128,7 @@ export class ValveTravelDetector {
     // The travel: the shift that best aligns the current profile onto the
     // released reference (content moved by s ⇒ current[i] ≈ reference[i−s]),
     // with a tiny cost on |s| so a flat landscape reads as no motion.
+    const scores = new Float64Array(2 * MAX_SHIFT_BINS + 1).fill(Infinity);
     let bestShift = 0;
     let bestScore = Infinity;
     for (let shift = -MAX_SHIFT_BINS; shift <= MAX_SHIFT_BINS; shift++) {
@@ -138,12 +142,32 @@ export class ValveTravelDetector {
       }
       if (count === 0) continue;
       const score = sum / count + Math.abs(shift) * 1e-6;
+      scores[shift + MAX_SHIFT_BINS] = score;
       if (score < bestScore) {
         bestScore = score;
         bestShift = shift;
       }
     }
-    this.shiftSpans = bestShift * binSpans;
+    // SUB-BIN REFINEMENT: the SAD landscape around the winning shift is a
+    // V-shaped valley (an L1 match against shifted content), so the true
+    // minimum between bins comes from EQUIANGULAR interpolation on the two
+    // neighbours — exact for a V, and exactly ZERO at a perfect rest match,
+    // where both neighbours score the same sum of adjacent differences. (A
+    // parabola would misplace a V's vertex and wander at rest.) Pegging
+    // detection below stays on the INTEGER winning shift.
+    let refinedShift = bestShift;
+    const valley = scores[bestShift + MAX_SHIFT_BINS] ?? Infinity;
+    const below = scores[bestShift - 1 + MAX_SHIFT_BINS] ?? Infinity;
+    const above = scores[bestShift + 1 + MAX_SHIFT_BINS] ?? Infinity;
+    if (Number.isFinite(valley) && Number.isFinite(below) &&
+        Number.isFinite(above)) {
+      const denominator = 2 * (Math.max(below, above) - valley);
+      if (denominator > 1e-12) {
+        refinedShift +=
+          Math.max(-0.5, Math.min(0.5, (below - above) / denominator));
+      }
+    }
+    this.shiftSpans = refinedShift * binSpans;
     this.pressed = this.pressed
       ? this.shiftSpans > RELEASE_SPANS
       : this.shiftSpans > PRESS_SPANS;
