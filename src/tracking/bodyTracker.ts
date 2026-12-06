@@ -20,8 +20,8 @@
 // when the face mesh is missing, fails at runtime, or loses the occluded
 // face (a horn and both hands over the lower face defeat it), the POSE
 // MODEL'S own face landmarks carry the keypoints every frame — the eyes and
-// nose keep tracking on the body model — so the face never freezes and the
-// trumpet keeps its mouth anchor and ear ruler; only the drawn contours
+// nose keep tracking on the body model — so the face never freezes and
+// keeps its mouth anchor and ear ruler; only the drawn contours
 // pause. Everything is on-device —
 // video frames and detections
 // never leave the browser — and the camera starts only from an explicit
@@ -37,7 +37,8 @@ import {
 import type { ArmPose, FaceContours, FacePose, ScenePoint, Side } from './bodyPose';
 import type { HeadFrame } from './bodyPose';
 import {
-  ArmSmoother, FACE_KEYPOINT_COUNT, FACE_MOUTH, HeadSeatMemory, PointSmoother,
+  ArmSmoother, FACE_KEYPOINT_COUNT, FACE_LEFT_EAR, FACE_LEFT_EYE, FACE_MOUTH,
+  FACE_NOSE, FACE_RIGHT_EAR, FACE_RIGHT_EYE, HeadSeatMemory, PointSmoother,
   PointStabilizer, connectionRings, faceFrame, nominalMouth, toScenePoint,
 } from './bodyPose';
 import { ArmCoaster } from './armCoasting';
@@ -80,8 +81,9 @@ const POSE_RIGHT_EAR = 8;
 // the DEPTH ORIGIN every delivered depth is rebased against — the face sits
 // AT the z=0 view plane (hip-origin absolute z means nothing here, and a
 // face carried toward the render camera balloons until it fills the frame)
-// while arm depths keep their offsets RELATIVE to the face, so the horn's
-// axis can still leave the image plane. Averaged over every visible one —
+// while arm depths keep their offsets RELATIVE to the face, so hands
+// reaching toward the camera come forward relative to the face. Averaged
+// over every visible one —
 // single-landmark z is the noisiest thing BlazePose produces, and averaging
 // steadies it.
 const FACE_DEPTH_LANDMARK_COUNT = 11;
@@ -133,6 +135,15 @@ const PALM_FOREARM_FRACTION = 0.25;
 // the horn well inside this reach whenever the mouthpiece touches the lips.
 const MOUTH_GUARD_EYE_SPANS = 5.5;
 const MOUTH_SEAT_BLEND = 0.2;
+// THE STAND-IN CALIBRATION BLEND: while the mesh delivers, each delivered
+// face keypoint's seat in the POSE-face frame is learned slowly; while the
+// mesh is absent, the stand-in PLACES those seats instead of the raw pose
+// landmarks, so the face lands exactly where the mesh face would be. The
+// two sources put their landmarks in slightly different places (pose ears
+// vs the oval's ear-level edges, pose eye points vs iris centres) — without
+// the calibration, every mesh dropout over a horn-covered face would STEP
+// the mouth apex and the ear ruler exactly while the face is covered.
+const POSE_SEAT_BLEND = 0.2;
 
 // Precomputed stabilizer keys, built once: per-frame lookups allocate no
 // strings.
@@ -159,8 +170,8 @@ const FACE_KEYS: readonly string[] = Array.from(
   { length: FACE_KEYPOINT_COUNT }, (_, index) => `face-${index}`);
 
 // The canonical face-mesh indices the six FacePose keypoints are derived
-// from: the nose tip, the inner-lip midpoints (their midpoint is the mouth
-// the trumpet's mouthpiece connects to), and the face oval's ear-level
+// from: the nose tip, the inner-lip midpoints (their midpoint is the
+// mouth), and the face oval's ear-level
 // edges (the old box detector's tragions' counterparts, keeping the
 // ear-span ruler meaningful). The EYES come from the iris rings below. A
 // result with fewer landmarks than the full mesh is malformed.
@@ -255,6 +266,9 @@ export class BodyTracker {
   // and the once-only log flag for a face mesh failing at runtime.
   private lastPalms: ScenePoint[] = [];
   private faceSeats = new HeadSeatMemory(MOUTH_SEAT_BLEND);
+  // The stand-in calibration: each mesh-derived keypoint's seat in the
+  // pose-face frame (see POSE_SEAT_BLEND).
+  private poseSeats = new HeadSeatMemory(POSE_SEAT_BLEND);
   private lastFaceFromMesh = false;
   private faceFailureLogged = false;
 
@@ -296,6 +310,7 @@ export class BodyTracker {
     this.lastFaceFromMesh = false;
     this.lastPalms = [];
     this.faceSeats.forget();
+    this.poseSeats.forget();
     this.detectFailureLogged = false;
     this.faceFailureLogged = false;
     this.scheduleDetect();
@@ -413,6 +428,7 @@ export class BodyTracker {
     if (frame % FACE_DETECT_INTERVAL === 0) {
       const meshFace = this.meshFaceSafe(timestampMs, arms.map(arm => arm.palm));
       this.lastFaceFromMesh = meshFace !== null;
+      if (meshFace) this.calibrateStandIn(landmarks, meshFace);
       this.lastFace = meshFace ?? this.poseFace(landmarks, timestampMs);
     } else if (!this.lastFaceFromMesh) {
       this.lastFace = this.poseFace(landmarks, timestampMs) ?? this.lastFace;
@@ -562,7 +578,18 @@ export class BodyTracker {
       };
     }
     const palm = this.stabilize(keys.palm, HAND_SLACK, palmTarget, timestampMs);
-    return { side, shoulder, elbow, wrist, palm, wristSeen: wristVisible, timestampMs };
+    // The HAND's confidence: the mean visibility of the landmarks the palm
+    // actually came from — the wrist and both hand edges when they were
+    // seen, the wrist alone under an extrapolated palm — and 0 for a
+    // memory-ridden wrist: that hand cannot be seen this frame.
+    const handConfidence = handVisible
+      ? ((wristRaw?.visibility ?? 1) + (indexRaw?.visibility ?? 1) +
+        (pinkyRaw?.visibility ?? 1)) / 3
+      : wristVisible ? (wristRaw?.visibility ?? 1) : 0;
+    return {
+      side, shoulder, elbow, wrist, palm,
+      wristSeen: wristVisible, handConfidence, timestampMs,
+    };
   }
 
   private stabilize(
@@ -606,20 +633,22 @@ export class BodyTracker {
       : nominalMouth(frame, nose);
   }
 
-  // THE POSE-MODEL FACE: while the mesh is absent, the body model's own
-  // face landmarks carry the six keypoints — the eyes and nose keep
-  // tracking on the pose model long after a horn and both hands defeat the
-  // mesh — the MOUTH CALCULATED from the eyes and nose like always, the
-  // ears keeping the ruler. No contours: the face drawing hides (empty
-  // rings), tracking continues. The stand-in gates only on the face being
-  // IN VIEW — the nose and at least one eye visible — and uses every
-  // point's POSITION regardless of its own visibility: the pose model fits
-  // the whole head, so the far eye and ear of a PROFILE VIEW (invisible by
-  // nature, and exactly where the mesh gives up) still land on the head —
-  // a face viewed from the side keeps tracking.
-  private poseFace(
-    landmarks: PoseLandmarkPoint[] | null, timestampMs: number,
-  ): FacePose | null {
+  // The raw POSE-MODEL FACE: the body model's own eye, nose, and ear
+  // landmarks in scene convention, plus the face frame they define — the
+  // shared base of the stand-in and its calibration. Gated only on the face
+  // being IN VIEW (the nose and at least one eye visible); every point's
+  // POSITION is used regardless of its own visibility, because the pose
+  // model fits the whole head, so the far eye and ear of a PROFILE VIEW
+  // (invisible by nature, and exactly where the mesh gives up) still land
+  // on the head — a face viewed from the side keeps tracking.
+  private rawPoseFace(landmarks: PoseLandmarkPoint[] | null): {
+    frame: HeadFrame;
+    rightEye: ScenePoint;
+    leftEye: ScenePoint;
+    nose: ScenePoint;
+    rightEar: ScenePoint;
+    leftEar: ScenePoint;
+  } | null {
     if (!landmarks) return null;
     const visible = (index: number): boolean => {
       const raw = landmarks[index];
@@ -643,6 +672,51 @@ export class BodyTracker {
     if (!rightEye || !leftEye || !nose || !rightEar || !leftEar) return null;
     const frame = faceFrame(rightEye, leftEye, nose);
     if (!frame) return null;
+    return { frame, rightEye, leftEye, nose, rightEar, leftEar };
+  }
+
+  // THE STAND-IN CALIBRATION (see POSE_SEAT_BLEND): while the mesh
+  // delivers, learn each delivered keypoint's seat in the pose-face frame —
+  // except the mouth, which is always recalculated from the eyes and nose.
+  private calibrateStandIn(
+    landmarks: PoseLandmarkPoint[] | null, meshFace: FacePose,
+  ): void {
+    const pose = this.rawPoseFace(landmarks);
+    if (!pose) return;
+    meshFace.keypoints.forEach((keypoint, index) => {
+      if (index === FACE_MOUTH) return;
+      this.poseSeats.learn(FACE_KEYS[index] ?? `face-${index}`,
+        pose.frame, keypoint);
+    });
+  }
+
+  // THE POSE-MODEL FACE: while the mesh is absent, the body model's own
+  // face landmarks carry the six keypoints — the eyes and nose keep
+  // tracking on the pose model long after a horn and both hands defeat the
+  // mesh — each point PLACED AT ITS CALIBRATED SEAT (where the mesh put it,
+  // learned while the mesh delivered; the raw pose landmark before any
+  // calibration), the MOUTH CALCULATED from the eyes and nose like always,
+  // the ears keeping the ruler. No contours: the face drawing hides (empty
+  // rings), tracking continues.
+  private poseFace(
+    landmarks: PoseLandmarkPoint[] | null, timestampMs: number,
+  ): FacePose | null {
+    const pose = this.rawPoseFace(landmarks);
+    if (!pose) return null;
+    const calibrated = (index: number, point: ScenePoint): ScenePoint => {
+      const key = FACE_KEYS[index] ?? `face-${index}`;
+      return this.poseSeats.has(key)
+        ? this.poseSeats.place(key, pose.frame, point)
+        : point;
+    };
+    const rightEye = calibrated(FACE_RIGHT_EYE, pose.rightEye);
+    const leftEye = calibrated(FACE_LEFT_EYE, pose.leftEye);
+    const nose = calibrated(FACE_NOSE, pose.nose);
+    const rightEar = calibrated(FACE_RIGHT_EAR, pose.rightEar);
+    const leftEar = calibrated(FACE_LEFT_EAR, pose.leftEar);
+    // The mouth rides the CALIBRATED frame, so its seat (learned against
+    // the mesh's eyes and nose) places consistently across the source hop.
+    const frame = faceFrame(rightEye, leftEye, nose) ?? pose.frame;
     // No lips to calibrate from and no lips drawing to guard: the
     // calculated mouth is delivered as is, through the same stabilizers and
     // smoothers as the mesh keypoints (source hops stay seamless).
@@ -816,6 +890,7 @@ export class BodyTracker {
     this.lastFaceFromMesh = false;
     this.lastPalms = [];
     this.faceSeats.forget();
+    this.poseSeats.forget();
     this.faceFailureLogged = false;
     this.callbacks.onFrame([], this.lastTimestampMs + 1, null);
     this.callbacks.onStatus('Camera off.');

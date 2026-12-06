@@ -33,9 +33,15 @@ export interface ArmPose {
   palm: ScenePoint;
   // True when the wrist landmark was actually SEEN this frame; false when
   // the wrist rides the remembered forearm offset (an instrument-obscured
-  // hand). Consumers that need the hand genuinely IN VIEW — the capture
-  // tool's region gate — check this rather than mere tracked-ness.
+  // hand). Consumers that need the hand genuinely IN VIEW check this
+  // rather than mere tracked-ness.
   wristSeen?: boolean;
+  // The tracker's confidence in the HAND this frame, in [0, 1]: the mean
+  // visibility of the landmarks the palm came from — the wrist and both
+  // hand edges when they were seen, the wrist alone under an extrapolated
+  // palm — and 0 for a memory-ridden wrist (that hand cannot be seen).
+  // Absent on predicted (coasted) poses: a prediction sees nothing.
+  handConfidence?: number;
   timestampMs: number;
   // Set on poses predicted through a brief occlusion (see armCoasting.ts):
   // the tracker did not see this arm this frame. Consumers render these as
@@ -76,6 +82,21 @@ export interface FacePose {
 
 export function toScenePoint(landmark: ScenePoint): ScenePoint {
   return { x: 0.5 - landmark.x, y: 0.5 - landmark.y, z: landmark.z };
+}
+
+// THE MOST CONFIDENT HAND THAT CAN BE SEEN: the pose with the highest
+// handConfidence, skipping coasted predictions (they saw nothing this
+// frame, however confident their stale score) and zero-confidence hands (a
+// memory-ridden wrist is not a seen hand). Null when no hand qualifies.
+export function mostConfidentHand(arms: readonly ArmPose[]): ArmPose | null {
+  let best: ArmPose | null = null;
+  for (const arm of arms) {
+    if (arm.coasted === true) continue;
+    const confidence = arm.handConfidence ?? 0;
+    if (confidence <= 0) continue;
+    if (!best || confidence > (best.handConfidence ?? 0)) best = arm;
+  }
+  return best;
 }
 
 // One smoothed point, with a timestamp-keyed exponential blend: the weight
@@ -287,10 +308,15 @@ export function fromHeadSeat(
 // nose-tip→mouth drop is a fixed fraction of the eye-line→nose-tip drop, so
 // the canonical mouth is the nose's seat with its drop below the eye line
 // scaled by this factor — the along-offset preserved (a turned head's nose
-// swings farther sideways than the lip column under it). No mouth
-// measurement is ever needed: the eyes and the nose place it, and the seat
-// memory refines the placement per face while the lips are seen clear.
-export const NOMINAL_MOUTH_NOSE_FACTOR = 1.65;
+// swings farther sideways than the lip column under it). The factor is the
+// PROJECTED proportion under a real webcam: the nose TIP rides well above
+// the nose's base, and a typical camera looks slightly up at the face —
+// both shrink the projected eye→nose drop relative to the in-plane
+// eye→mouth drop, so the ratio runs higher than ruler anthropometry
+// suggests. No mouth measurement is ever needed: the eyes and the nose
+// place it, and the seat memory refines the placement per face while the
+// lips are seen clear.
+export const NOMINAL_MOUTH_NOSE_FACTOR = 1.8;
 
 export function nominalMouth(frame: HeadFrame, nose: ScenePoint): ScenePoint {
   const seat = toHeadSeat(frame, nose);

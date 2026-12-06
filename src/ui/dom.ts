@@ -13,8 +13,5 @@ function required<T extends HTMLElement>(id: string): T {
 export const renderCanvas = required<HTMLCanvasElement>('renderCanvas');
 export const cameraToggle = required<HTMLButtonElement>('cameraToggle');
 export const trackingStatus = required<HTMLSpanElement>('trackingStatus');
-export const valveStatus = required<HTMLSpanElement>('valveStatus');
 export const cameraPreview = required<HTMLVideoElement>('cameraPreview');
 export const poseOverlayCanvas = required<HTMLCanvasElement>('poseOverlay');
-export const captureToggle = required<HTMLButtonElement>('captureToggle');
-export const captureSave = required<HTMLButtonElement>('captureSave');

@@ -3,7 +3,9 @@
 
 // Standalone check for the scene-space body model: MediaPipe-to-scene
 // coordinate conversion (one mirror, y flipped up), the timestamp-keyed
-// point and arm smoothers with gap reset and per-side state, the FACE FRAME
+// point and arm smoothers with gap reset and per-side state, the MOST
+// CONFIDENT SEEN HAND (coasted, zero, and unscored hands never qualify),
+// the FACE FRAME
 // (eyes-and-nose-anchored coordinates, the perpendicular signed toward the
 // nose, degenerate eyes or an on-line nose rejected) and its seat memory
 // (seats that survive the head moving, turning, and scaling — the
@@ -68,6 +70,30 @@ assert.ok(Math.abs(blended.shoulder.x - alpha) < 1e-12 &&
 assert.ok(Math.abs(blended.wrist.y - 0.1) < 1e-12, 'Unchanged axes stay put');
 assert.equal(armSmoother.smooth(makeArm(1, 100 + 10, 'left')).palm.x, 1,
   'Each side smooths independently');
+
+// THE MOST CONFIDENT HAND THAT CAN BE SEEN: the highest handConfidence
+// among poses that were actually seen — never a coasted prediction
+// (however confident its stale score) and never a zero- or un-scored hand.
+const pickHand = get('mostConfidentHand');
+const hand = (side, handConfidence, coasted = false) => {
+  const pose = { ...makeArm(0, 0, side) };
+  if (handConfidence !== undefined) pose.handConfidence = handConfidence;
+  if (coasted) pose.coasted = true;
+  return pose;
+};
+assert.equal(pickHand([]), null, 'No poses, no hand');
+assert.equal(pickHand([hand('left', 0.9), hand('right', 0.6)]).side, 'left',
+  'The higher-confidence hand wins');
+assert.equal(pickHand([hand('left', 0.6), hand('right', 0.9)]).side, 'right',
+  'The ranking follows the confidence, not the side');
+assert.equal(pickHand([hand('left', 0.99, true), hand('right', 0.5)]).side, 'right',
+  'A coasted prediction never outranks a fresh hand');
+assert.equal(pickHand([hand('left', 0.99, true)]), null,
+  'A coasted prediction alone is no seen hand');
+assert.equal(pickHand([hand('left', 0)]), null,
+  'A zero-confidence hand (memory-ridden wrist) is no seen hand');
+assert.equal(pickHand([hand('left', undefined)]), null,
+  'An unscored pose is no seen hand');
 
 // The FACE FRAME and SEAT MEMORY: the frame comes from the EYES and the
 // NOSE alone — origin at the eye midpoint, axis along the eye line, the
@@ -257,6 +283,8 @@ assert.ok(!coasted[0].coasted && coasted[0].palm.x === 0.5,
 
 console.log('Body pose checks passed: mirrored y-up self-inverse conversion, the ' +
   'timestamp-keyed point and arm smoothers with gap reset and per-side state, the ' +
+  'most confident seen hand (highest confidence wins; coasted, zero, and unscored ' +
+  'hands never qualify), the ' +
   'eyes-and-nose face frame (+above toward the nose, degenerate eyes and an ' +
   'on-line nose rejected) and its seat memory (seats riding rotation and ' +
   'scale, EMA learning, placement in the current frame, seat presence, forget), ' +

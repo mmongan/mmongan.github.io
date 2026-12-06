@@ -8,22 +8,21 @@ import { Color4 } from '@babylonjs/core/Maths/math.color';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { Camera } from '@babylonjs/core/Cameras/camera';
 import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera';
-import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
 import { engine, scene } from './scene/engine';
 import { runFrameStage } from './scene/frameStages';
 import { ArmVisualization, VIEW_HEIGHT } from './body/armVisualization';
 import { FaceVisualization } from './body/faceVisualization';
-import { TrumpetVisualization } from './body/trumpetVisualization';
-import { BodyTracker } from './tracking/bodyTracker';
-import { ValveBlockTracker } from './tracking/valveButtonTracker';
-import { HornLineTracker } from './tracking/hornLineTracker';
-import type { HornLineFit } from './body/trumpetVisualization';
-import type { ArmPose, FacePose, ScenePoint, Side } from './tracking/bodyPose';
-import { PoseOverlay } from './ui/poseOverlay';
-import { ValveCaptureTool } from './ui/valveCapture';
 import {
-  cameraPreview, cameraToggle, captureSave, captureToggle,
-  poseOverlayCanvas, trackingStatus, valveStatus,
+  HandCylinder, INSTRUMENT_LENGTH_EAR_SPANS,
+} from './body/handCylinder';
+import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
+import { BodyTracker } from './tracking/bodyTracker';
+import { TubeTracker } from './tracking/tubeTracker';
+import type { TubeFit } from './tracking/tubeTracker';
+import type { ArmPose, FacePose, Side } from './tracking/bodyPose';
+import { PoseOverlay } from './ui/poseOverlay';
+import {
+  cameraPreview, cameraToggle, poseOverlayCanvas, trackingStatus,
 } from './ui/dom';
 
 const CAMERA_DISTANCE = 10;
@@ -35,13 +34,12 @@ camera.setTarget(Vector3.Zero());
 // slides toward or away from the screen centre and off the camera image.
 // Under an orthographic camera a point's screen position is exactly its
 // world x/y at ANY depth: everything drawn lies on the image, while depth
-// keeps its ordering and the trumpet's 3D aim keeps working.
+// keeps its ordering.
 camera.mode = Camera.ORTHOGRAPHIC_CAMERA;
 new HemisphericLight('sky', new Vector3(0, 1, 0), scene);
 // The render canvas is TRANSPARENT and sits OVER the full-window camera
-// preview: all drawing — the arm line figure, the face contours, and the
-// tracked trumpet's BELL — is overlaid on the camera image (the full
-// detected instrument shows on the DOM detection overlay).
+// preview: all drawing — the arm line figure and the face contours — is
+// overlaid on the camera image.
 scene.clearColor = new Color4(0, 0, 0, 0);
 
 // The render view is REGISTERED to the video: the preview fills the window
@@ -67,55 +65,15 @@ function frameCameraToVideo(): void {
 // rendering where they were last seen until tracking returns or the camera
 // stops. An arm no longer tracked ghosts like a coasted one.
 const rememberedArms = new Map<Side, ArmPose>();
-// The trumpet's grip: the LEFT hand holds a trumpet at its valve case
-// (the right hand's fingers ride the buttons), so the grip is the LEFT
-// PALM, remembered across brief losses.
-let rememberedGrip: ScenePoint | null = null;
 let latestFace: FacePose | null = null;
 const arms = new ArmVisualization(scene);
 const faceVisualization = new FaceVisualization(scene);
-const trumpetVisualization = new TrumpetVisualization(scene);
+const handCylinder = new HandCylinder(scene);
 const poseOverlay = new PoseOverlay(poseOverlayCanvas, cameraPreview);
-// Valve presses, tracked from the IMAGE as ONE WHOLE BLOCK (never single
-// valves — that is what the captured training images are for): the
-// fingertips of the valve hand rest on the caps, so the block's image
-// region — anchored on the tracked valve block — travels when pressed.
-const valveBlockTracker = new ValveBlockTracker();
-let valvePressed = false;
-// The horn line, tracked from the IMAGE: the longest straight line
-// connected to the mouth IS the trumpet being played, and the tracked
-// horn's aim rotates onto it (bounded).
-const hornLineTracker = new HornLineTracker();
-let hornLine: HornLineFit | null = null;
-// Valve images captured for LABELING: crops of the valve block focused on
-// the fingers and buttons, held in memory (surviving camera stop, so work
-// is never lost) until the user saves them as one ZIP with provisional
-// labels. All on-device.
-const valveCapture = new ValveCaptureTool();
-
-function updateCaptureUi(): void {
-  const count = valveCapture.count;
-  captureToggle.textContent = valveCapture.recording
-    ? `Recording valve images… (${count})` : 'Record valve images';
-  captureToggle.classList.toggle('recording', valveCapture.recording);
-  captureSave.textContent = `Save ${count} captures`;
-  captureSave.disabled = count === 0;
-  document.body.classList.toggle('captures', count > 0);
-}
-
-captureToggle.addEventListener('click', () => {
-  valveCapture.recording = !valveCapture.recording;
-  updateCaptureUi();
-});
-captureSave.addEventListener('click', () => valveCapture.saveZip());
-updateCaptureUi();
-
-// Coasted arms are predictions for an arm obscured by the trumpet itself —
-// not trusted as grip anchors; the remembered grip holds instead.
-function leftGrip(arms: ArmPose[]): ScenePoint | null {
-  const left = arms.find(arm => arm.side === 'left' && !arm.coasted);
-  return left ? { ...left.palm } : null;
-}
+// The tube from the image: the closest long tube emanating from the mouth
+// toward the hands, which the cylinder's aim rotates onto.
+const tubeTracker = new TubeTracker();
+let tubeFit: TubeFit | null = null;
 
 function videoAspect(): number {
   return cameraPreview.videoWidth > 0
@@ -125,8 +83,8 @@ function videoAspect(): number {
 
 // The render loop repeats the tracking-dependent stages only when a NEW
 // detection has arrived: a high-refresh display outpaces the camera, and
-// redoing identical geometry, sampling, and overlay work between video
-// frames is pure waste.
+// redoing identical geometry and overlay work between video frames is pure
+// waste.
 let trackingDirty = false;
 
 const tracker = new BodyTracker(cameraPreview, {
@@ -139,8 +97,6 @@ const tracker = new BodyTracker(cameraPreview, {
       }
     }
     if (face) latestFace = face;
-    const grip = leftGrip(trackedArms);
-    if (grip) rememberedGrip = grip;
     trackingDirty = true;
   },
   onStatus: text => {
@@ -171,18 +127,10 @@ function describeCameraError(error: unknown): string {
 }
 
 function clearTrackingState(): void {
-  trumpetVisualization.reset();
-  valveBlockTracker.reset();
-  valvePressed = false;
-  hornLineTracker.reset();
-  hornLine = null;
-  // Stopping the camera stops recording; the captures themselves are kept.
-  valveCapture.recording = false;
-  updateCaptureUi();
-  valveStatus.textContent = '';
   latestFace = null;
   rememberedArms.clear();
-  rememberedGrip = null;
+  tubeTracker.reset();
+  tubeFit = null;
   // One gated pass redraws the cleared state (hidden visuals, empty boxes).
   trackingDirty = true;
 }
@@ -228,61 +176,18 @@ engine.runRenderLoop(() => {
   const rememberedPoses = [...rememberedArms.values()];
   runFrameStage('arms', () => arms.update(rememberedPoses, videoAspect()));
   runFrameStage('face', () => faceVisualization.update(latestFace, videoAspect()));
-  // The horn line from the image: the STRAIGHTEST LINE FROM THE MOUTH TO A
-  // HAND identifies the trumpet being played — last frame's probe (mouth,
-  // lifted grip, geometric aim) plus the tracked arms (whose hands connect
-  // the horn and whose forearms are excluded) and the tracked face (lines
-  // behind the head are background, never the horn), sampled from the
-  // video; the trumpet redraw below rotates its aim onto the detected line.
-  runFrameStage('hornline', () => {
-    hornLine = hornLineTracker.update(
-      cameraPreview, trumpetVisualization.hornLineProbe(), rememberedPoses,
-      latestFace, performance.now());
+  // The closest long tube emanating from the mouth toward the hands,
+  // sampled from the video around the mouth→hand aim.
+  runFrameStage('tube', () => {
+    tubeFit = tubeTracker.update(cameraPreview, latestFace, rememberedPoses,
+      INSTRUMENT_LENGTH_EAR_SPANS, performance.now());
   });
-  // The trumpet the player holds — TRACKED, with only its BELL drawn (a
-  // gold rim ring at the detected bell while the line confirms the horn):
-  // anchored on the tracked mouth and grip, held in place by the remembered
-  // anchors while tracking briefly drops, aimed along the detected horn
-  // line. This stage places THIS frame's valve block region and horn line
-  // probe, so the valves stage below samples a freshly placed block region
-  // and tracks a moving horn without trailing it.
-  runFrameStage('trumpet', () => trumpetVisualization.update(
-    latestFace?.mouth ?? null, rememberedGrip, latestFace, videoAspect(),
-    hornLine));
-  // The valve block press from the image: THIS frame's block region, just
-  // placed by the trumpet stage, sampled from the video.
-  runFrameStage('valves', () => {
-    valvePressed = valveBlockTracker.update(
-      cameraPreview, trumpetVisualization.valveBlockRegion(), performance.now());
-    const { seen, shiftSpans } = valveBlockTracker.diagnostics;
-    // With the camera off this stage still runs once (the cleared-state
-    // pass): leave the readout empty rather than reporting a missing block.
-    valveStatus.textContent = seen
-      ? `Valves ${valvePressed ? '●' : '○'} · ${shiftSpans.toFixed(2)}`
-      : tracker.active ? 'Valve block not in view' : '';
-  });
-  // Valve-finger images for labeling: while recording, crop the valve-caps
-  // window on the EXACT detected horn line — or, without a seen line, the
-  // target the PALMS define (the box BELOW an in-view RIGHT palm, or ABOVE
-  // an in-view LEFT palm) — on a throttle, provisionally labeled by the
-  // block detector.
-  runFrameStage('capture', () => {
-    if (!valveCapture.recording) return;
-    valveCapture.update(
-      cameraPreview, rememberedPoses, latestFace,
-      trumpetVisualization.hornLineProbe(), hornLine,
-      valvePressed, valveBlockTracker.diagnostics.shiftSpans, performance.now());
-    updateCaptureUi();
-  });
-  // The preview shows the detection area — a box around every tracked
-  // point — the valve block (a gold box where the whole block is sampled,
-  // filled while pressed), the detected instrument (a gold line from the
-  // mouth to the bell along the detected horn line), and, while
-  // recording, the capture crop (dashed gold: exactly the saved image).
-  runFrameStage('overlay', () => poseOverlay.update(
-    rememberedPoses, latestFace,
-    trumpetVisualization.valveBlockRegion(), valvePressed,
-    trumpetVisualization.hornLineProbe(), hornLine,
-    valveCapture.recording));
+  // The cylinder from the mouth toward the most confident hand that can
+  // be seen, rotated onto the detected tube — hidden while no fresh hand
+  // qualifies.
+  runFrameStage('cylinder', () => handCylinder.update(
+    latestFace, rememberedPoses, videoAspect(), tubeFit));
+  // The preview shows the detection area: a box around every tracked point.
+  runFrameStage('overlay', () => poseOverlay.update(rememberedPoses, latestFace));
   runFrameStage('render', () => scene.render());
 });
