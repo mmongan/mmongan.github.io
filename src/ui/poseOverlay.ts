@@ -1,14 +1,13 @@
 // Copyright (C) 2026 Marty Mongan <marty.mongan@gmail.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Draws the BODY-POSE DETECTION AREA on the camera preview: a box around
+// Draws the BODY-POSE DETECTION AREA into its hidden canvas: a box around
 // every point the body tracker currently delivers — arm joints and face
 // keypoints, reaching above a tracked face to take in the top of the head
 // (no keypoint marks the crown) — in video coordinates, so you can see at a
-// glance what the pose detection is working with. The overlay canvas sits
-// exactly on the mirrored preview and mirrors with it (everything is drawn
-// unmirrored, in raw video coordinates), resizes to the video's pixel
-// dimensions, and is cleared when there is nothing tracked. Pure drawing —
+// glance what the pose detection is working with when inspecting it. The
+// overlay canvas follows the preview's coordinates and dimensions, but is
+// hidden from the live view and excluded from recordings. Pure drawing —
 // no detection here.
 
 import type { ArmPose, FacePose, ScenePoint } from '../tracking/bodyPose';

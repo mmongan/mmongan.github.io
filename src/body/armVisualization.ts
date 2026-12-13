@@ -7,7 +7,14 @@
 // vertex at the wrist. There is NO hand or finger drawing at all — the app
 // deliberately tracks no hands (a playing grip wrapped around an
 // instrument is exactly what a hand model loses), so the figure ends at
-// the palm. Built from scene-space ArmPose frames (never raw tracker
+// the palm — except that while the face-normal line draws, each arm
+// EXTENDS past the palm along the forearm's own line to its CLOSEST
+// PASSING of that INSTRUMENT LINE, joining the grip to the horn: the
+// extension ends at the intersection when it lies ahead of the palm
+// within a grip's reach, is clamped to that reach when the crossing sits
+// farther out (the nearest the arm can get), and collapses onto the palm
+// when the crossing is behind it or the arm runs along the line. Built
+// from scene-space ArmPose frames (never raw tracker
 // output). Visuals exist for both sides (left cyan, right amber); WHICH
 // arms appear is the caller's policy — main.ts passes every remembered
 // arm, so both show. A coasted (obscured) arm renders as a ghost — the
@@ -44,8 +51,26 @@ export function landmarkToWorld(point: ScenePoint, aspect: number, out: Vector3)
     Math.max(point.z * width, NEAREST_Z));
 }
 
-// Bone line layout: shoulder→elbow and elbow→palm.
-const ARM_SEGMENTS = 2;
+// The face-normal line's finished aim — the INSTRUMENT LINE — in world
+// coordinates: its anchor (the mouthpiece-lips contact) and unit planar
+// direction. FaceNormalLine.update returns it; the arms extend onto it.
+export interface AimLine {
+  x: number;
+  y: number;
+  dirX: number;
+  dirY: number;
+}
+
+// Bone line layout: shoulder→elbow, elbow→palm, and the palm's EXTENSION
+// to its closest passing of the instrument line (collapsed onto the palm
+// when there is none).
+const ARM_SEGMENTS = 3;
+// The extension runs to the crossing when it lies ahead of the palm
+// within this many forearm lengths, and clamps to that reach when the
+// crossing sits farther out; an arm too nearly along the line (under this
+// sine) has no stable closest passing and draws nothing.
+const MIN_EXTENSION_SIN = 0.05;
+const MAX_EXTENSION_FOREARMS = 1.5;
 const GHOST_BONE_ALPHA = 0.25;
 const ARM_COLORS: Record<Side, string> = {
   left: '#4fd9e0',
@@ -90,8 +115,9 @@ export class ArmVisualization {
   }
 
   // Repositions both arms from this frame's poses; arms absent from the
-  // frame are hidden. `aspect` is the video's width/height.
-  update(arms: ArmPose[], aspect: number): void {
+  // frame are hidden. `aspect` is the video's width/height; `aim`, when
+  // given, is the drawn instrument line each arm extends toward.
+  update(arms: ArmPose[], aspect: number, aim: AimLine | null = null): void {
     const present = new Set<Side>();
     for (const arm of arms) {
       const visual = this.visuals.get(arm.side);
@@ -108,6 +134,33 @@ export class ArmVisualization {
       // line runs elbow → palm directly, with no vertex at the wrist.
       visual.bonePoints[1]?.[0]?.copyFrom(elbowWorld);
       visual.bonePoints[1]?.[1]?.copyFrom(palmWorld);
+      // THE EXTENSION: past the palm, along the forearm's own line, to its
+      // CLOSEST PASSING of the instrument line — the crossing when it lies
+      // ahead within a grip's reach, clamped to that reach when farther,
+      // collapsed onto the palm when the crossing is behind it, the arm
+      // runs along the line, or no line is drawn.
+      let extendX = palmWorld.x;
+      let extendY = palmWorld.y;
+      if (aim) {
+        const forearmX = palmWorld.x - elbowWorld.x;
+        const forearmY = palmWorld.y - elbowWorld.y;
+        const forearm = Math.hypot(forearmX, forearmY);
+        if (forearm > 1e-6) {
+          const unitX = forearmX / forearm;
+          const unitY = forearmY / forearm;
+          const cross = unitX * aim.dirY - unitY * aim.dirX;
+          if (Math.abs(cross) > MIN_EXTENSION_SIN) {
+            const crossing = ((aim.x - palmWorld.x) * aim.dirY -
+              (aim.y - palmWorld.y) * aim.dirX) / cross;
+            const closest = Math.min(
+              Math.max(crossing, 0), MAX_EXTENSION_FOREARMS * forearm);
+            extendX = palmWorld.x + unitX * closest;
+            extendY = palmWorld.y + unitY * closest;
+          }
+        }
+      }
+      visual.bonePoints[2]?.[0]?.copyFrom(palmWorld);
+      visual.bonePoints[2]?.[1]?.set(extendX, extendY, palmWorld.z);
       visual.bones.alpha = ghost ? GHOST_BONE_ALPHA : 1;
       CreateLineSystem(visual.bones.name, {
         lines: visual.bonePoints, instance: visual.bones,

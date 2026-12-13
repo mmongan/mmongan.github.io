@@ -8,10 +8,17 @@
 // frames and decays exponentially while coasting, so total drift is bounded
 // (at most velocity × VELOCITY_DECAY_MS) and an arm obscured at rest holds
 // its spot. Predicted poses are marked `coasted` — consumers render them as
-// ghosts — and an arm obscured longer than COAST_MS is released. Predictions
-// are computed fresh from the last tracked anchor each frame, keyed on frame
-// timestamps alone (never the wall clock), so identical frame sequences
-// coast identically and the standalone checks can assert exact positions.
+// ghosts — and an arm obscured longer than COAST_MS is released. THE
+// MOTION-ENERGY GATE can FREEZE THAT CLOCK: when the optional `still`
+// callback reports the image holding still around the lost arm (the
+// MotionGate in motionGate.ts — a lost arm in a still window is a player
+// holding the pose behind the instrument, not an arm gone), the frozen
+// time counts against neither the coast window nor the drift, so an arm
+// obscured at rest stays held INDEFINITELY and only unfrozen (moving)
+// time ages it toward release. Predictions are computed fresh from the
+// last tracked anchor each frame, keyed on frame timestamps alone (never
+// the wall clock), so identical frame sequences coast identically and the
+// standalone checks can assert exact positions.
 
 import type { ArmPose, ScenePoint, Side } from './bodyPose';
 import { ARM_POINT_KEYS } from './bodyPose';
@@ -27,6 +34,13 @@ type ArmPointKey = (typeof ARM_POINT_KEYS)[number];
 interface CoastState {
   pose: ArmPose;
   velocities: Record<ArmPointKey, ScenePoint>; // scene units per millisecond
+  // Milliseconds of the miss spent provably STILL (the motion gate):
+  // subtracted from the coast clock, so frozen time neither drifts nor
+  // expires the arm.
+  frozenMs: number;
+  // The last timestamp this missing side was aged at, so each slice of
+  // miss time is classified (still or moving) exactly once.
+  lastMissMs: number;
 }
 
 const ZERO: ScenePoint = { x: 0, y: 0, z: 0 };
@@ -43,8 +57,14 @@ export class ArmCoaster {
   private states = new Map<Side, CoastState>();
 
   // Passes tracked arms through and appends a coasted pose for each known
-  // arm missing from this frame, until its coast window expires.
-  apply(arms: ArmPose[], timestampMs: number): ArmPose[] {
+  // arm missing from this frame, until its coast window expires. The
+  // optional `still` callback is the MOTION-ENERGY GATE: handed the lost
+  // arm's last tracked pose, a true answer marks this slice of the miss as
+  // provably still, freezing the coast clock (no drift, no aging) for it.
+  apply(
+    arms: ArmPose[], timestampMs: number,
+    still?: (pose: ArmPose) => boolean,
+  ): ArmPose[] {
     const result: ArmPose[] = [];
     const present = new Set<Side>();
     for (const arm of arms) {
@@ -58,13 +78,21 @@ export class ArmCoaster {
         wrist: trusted ? pointVelocity(arm.wrist, last.pose.wrist, gap) : ZERO,
         palm: trusted ? pointVelocity(arm.palm, last.pose.palm, gap) : ZERO,
       };
-      this.states.set(arm.side, { pose: arm, velocities });
+      this.states.set(arm.side, {
+        pose: arm, velocities, frozenMs: 0, lastMissMs: arm.timestampMs,
+      });
       result.push(arm);
     }
     for (const [side, state] of this.states) {
       if (present.has(side)) continue;
-      const sinceTracked = timestampMs - state.pose.timestampMs;
-      if (sinceTracked <= 0) continue;
+      // Each slice of miss time is classified exactly once: still slices
+      // freeze the clock, moving slices age it.
+      const slice = timestampMs - state.lastMissMs;
+      if (slice <= 0) continue;
+      if (still?.(state.pose)) state.frozenMs += slice;
+      state.lastMissMs = timestampMs;
+      const sinceTracked = Math.max(
+        0, timestampMs - state.pose.timestampMs - state.frozenMs);
       if (sinceTracked > COAST_MS) {
         this.states.delete(side);
         continue;

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Populates src/public/mediapipe (gitignored binaries) so the app serves the
-// MediaPipe wasm runtime and the models itself, with no third-party CDN at
+// MediaPipe wasm runtime and the model itself, with no third-party CDN at
 // runtime: copies the wasm bundle out of node_modules and downloads the pose
-// and face landmarker models once. Run after `npm install`; safe to re-run
-// (it also removes models the app no longer loads).
+// landmarker model once. Run after `npm install`; safe to re-run (it also
+// removes models the app no longer loads).
 
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -21,17 +21,15 @@ const MODELS = [
     url: 'https://storage.googleapis.com/mediapipe-models/' +
       'pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task',
   },
-  {
-    file: 'face_landmarker.task',
-    url: 'https://storage.googleapis.com/mediapipe-models/' +
-      'face_landmarker/face_landmarker/float16/latest/face_landmarker.task',
-  },
 ];
 // Models earlier revisions downloaded that the app no longer loads.
 const STALE_MODELS = [
   'pose_landmarker_lite.task',
   'hand_landmarker.task',
   'blaze_face_short_range.tflite',
+  // The dedicated face mesh: removed with the face landmarker — the pose
+  // model's own face landmarks carry the face now.
+  'face_landmarker.task',
 ];
 
 if (!existsSync(wasmSource)) {

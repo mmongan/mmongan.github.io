@@ -31,6 +31,8 @@ export interface ArmPose {
   elbow: ScenePoint;
   wrist: ScenePoint;
   palm: ScenePoint;
+  // Observed hand edges for aiming the crop, independent of the refitted arm.
+  valveGrip?: ValveGrip;
   // True when the wrist landmark was actually SEEN this frame; false when
   // the wrist rides the remembered forearm offset (an instrument-obscured
   // hand). Consumers that need the hand genuinely IN VIEW check this
@@ -62,20 +64,8 @@ export const FACE_MOUTH = 3;
 export const FACE_RIGHT_EAR = 4;
 export const FACE_LEFT_EAR = 5;
 
-// The REAL outlines of the tracked face, traced from the face mesh: ordered
-// closed rings in scene convention (the first point is not repeated), for
-// the face drawing to lie exactly on the camera image.
-export interface FaceContours {
-  oval: ScenePoint[];
-  rightEye: ScenePoint[];
-  leftEye: ScenePoint[];
-  // The lips come as rings (outer and inner).
-  lips: ScenePoint[][];
-}
-
 export interface FacePose {
   keypoints: ScenePoint[];
-  contours: FaceContours;
   mouth: ScenePoint;
   timestampMs: number;
 }
@@ -84,20 +74,242 @@ export function toScenePoint(landmark: ScenePoint): ScenePoint {
   return { x: 0.5 - landmark.x, y: 0.5 - landmark.y, z: landmark.z };
 }
 
-// THE MOST CONFIDENT HAND THAT CAN BE SEEN: the pose with the highest
-// handConfidence, skipping coasted predictions (they saw nothing this
-// frame, however confident their stale score) and zero-confidence hands (a
-// memory-ridden wrist is not a seen hand). Null when no hand qualifies.
-export function mostConfidentHand(arms: readonly ArmPose[]): ArmPose | null {
+// THE AIM HAND: the GRIPPING HAND at the instrument's far end — the hand
+// the valve crop centres on. Among the hands that can be SEEN this frame
+// (never a coasted prediction, which saw nothing however confident its
+// stale score, and never a zero- or un-scored hand, a memory-ridden
+// wrist) and that sit FAR ENOUGH FROM THE FACE (at least
+// AIM_HAND_MIN_EAR_SPANS from the mouth on the EAR RULER — an adult
+// ear-to-ear span is about 5.5 inches, so the floor is about 12 inches; a
+// hand nearer the face than that is a grip steadying the mouthpiece or a
+// hand at the chin, not the instrument's far end), the one whose palm
+// sits CLOSEST to the mouth in the aspect-corrected image plane; an exact
+// distance tie breaks toward the higher confidence. Null when no hand
+// qualifies, or when the face has no usable ear span to measure the floor
+// with.
+export const AIM_HAND_MIN_EAR_SPANS = 12 / 5.5;
+
+export function aimHand(
+  face: FacePose, arms: readonly ArmPose[], aspect: number,
+): ArmPose | null {
+  const rightEar = face.keypoints[FACE_RIGHT_EAR];
+  const leftEar = face.keypoints[FACE_LEFT_EAR];
+  if (!rightEar || !leftEar) return null;
+  const earSpan = Math.hypot(
+    (rightEar.x - leftEar.x) * aspect, rightEar.y - leftEar.y);
+  const minDistance = AIM_HAND_MIN_EAR_SPANS * earSpan;
+  if (!(minDistance > 0)) return null;
   let best: ArmPose | null = null;
+  let bestDistance = Infinity;
   for (const arm of arms) {
-    if (arm.coasted === true) continue;
-    const confidence = arm.handConfidence ?? 0;
-    if (confidence <= 0) continue;
-    if (!best || confidence > (best.handConfidence ?? 0)) best = arm;
+    if (arm.coasted === true || (arm.handConfidence ?? 0) <= 0) continue;
+    const distance = Math.hypot(
+      (arm.palm.x - face.mouth.x) * aspect, arm.palm.y - face.mouth.y);
+    if (distance < minDistance) continue;
+    if (distance < bestDistance || (distance === bestDistance &&
+        (arm.handConfidence ?? 0) > (best?.handConfidence ?? 0))) {
+      best = arm;
+      bestDistance = distance;
+    }
   }
   return best;
 }
+
+// The valve crop uses measured hand edges, not the arm skeleton's palm:
+// bending the wrist moves the fingers off the forearm's projected line.
+export const VALVE_HAND_MIN_CONFIDENCE = 0.6;
+export const VALVE_HAND_MIN_EAR_SPANS = 5 / 5.5;
+export const VALVE_HAND_MAX_EAR_SPANS = 16 / 5.5;
+
+interface ValveGrip {
+  x: number;
+  y: number;
+  weight: number;
+}
+
+export function observedValveGrip(
+  index: (ScenePoint & { visibility?: number }) | undefined,
+  pinky: (ScenePoint & { visibility?: number }) | undefined,
+): ValveGrip | undefined {
+  let x = 0;
+  let y = 0;
+  let weight = 0;
+  for (const edge of [index, pinky]) {
+    if (!edge || (edge.visibility ?? 1) < VALVE_HAND_MIN_CONFIDENCE) continue;
+    const confidence = edge.visibility ?? 1;
+    const point = toScenePoint(edge);
+    x += point.x * confidence;
+    y += point.y * confidence;
+    weight += confidence;
+  }
+  // One visible edge is evidence, but carries less weight than a pair.
+  return weight > 0 ? { x: x / weight, y: y / weight, weight: weight / 2 } : undefined;
+}
+
+export function valveHeadSpan(face: FacePose, aspect: number): number {
+  const rightEar = face.keypoints[FACE_RIGHT_EAR];
+  const leftEar = face.keypoints[FACE_LEFT_EAR];
+  if (!rightEar || !leftEar) return 0;
+  const across = Math.hypot(
+    (rightEar.x - leftEar.x) * aspect, rightEar.y - leftEar.y);
+  const nose = face.keypoints[FACE_NOSE];
+  if (!nose) return across;
+  // As the ears overlap in profile, the nose-to-ear baseline turns into
+  // view. Use it as a lower bound, not an extra length on a frontal head.
+  return Math.max(across, Math.hypot(
+    (nose.x - (rightEar.x + leftEar.x) / 2) * aspect,
+    nose.y - (rightEar.y + leftEar.y) / 2));
+}
+
+export function valveCandidates(
+  face: FacePose, arms: readonly ArmPose[], aspect: number,
+  span = valveHeadSpan(face, aspect),
+): (ArmPose & { valveGrip: ValveGrip })[] {
+  if (!(span > 0)) return [];
+  return arms.filter((arm): arm is ArmPose & { valveGrip: ValveGrip } => {
+    if (arm.coasted === true || arm.wristSeen !== true ||
+        !arm.valveGrip || (arm.handConfidence ?? 0) < VALVE_HAND_MIN_CONFIDENCE) return false;
+    const distance = Math.hypot((arm.valveGrip.x - face.mouth.x) * aspect,
+      arm.valveGrip.y - face.mouth.y);
+    return distance >= VALVE_HAND_MIN_EAR_SPANS * span &&
+      distance <= VALVE_HAND_MAX_EAR_SPANS * span;
+  });
+}
+
+// THE FACE-PLANE NORMAL — where the face points: estimated from the NOSE
+// TIP'S DISPLACEMENT off its in-plane seat. The tip protrudes out of the
+// face plane, so under orthographic projection its image displacement from
+// the seat (the point on the face plane beneath it: below the eye midpoint
+// along the eye line's perpendicular, signed toward the nose — the same
+// orientation trick as faceFrame) IS the projected normal: zero on a
+// frontal face (pointing straight at the camera), swinging exactly with
+// any turn or pitch of the head. Both ratios are adult anthropometry in
+// EYE (interpupillary) spans; per-face variation only tilts the estimate a
+// little. Works on the eyes and nose alone — the features the pose-model
+// stand-in keeps delivering — in ASPECT-CORRECTED scene axes (the same
+// axes world directions use), returned as a UNIT direction whose z is
+// NEGATIVE toward the camera, PITCHED DOWN toward face-down by the fixed
+// angle below and NEVER POINTING UP (clamped to at least that angle below
+// the horizontal). Null on a degenerate eye span or a nose on the eye
+// line (the frame cannot be oriented).
+export const NOSE_SEAT_DROP_EYE_SPANS = 0.7;
+export const NOSE_PROTRUSION_EYE_SPANS = 0.35;
+// The delivered normal is rotated toward FACE-DOWN by this fixed pitch:
+// a horn hangs WELL below the face-plane normal — the lead pipe leaves
+// the embouchure pointing markedly down — so the default aim sits 15
+// degrees lower than the raw normal, close enough to a real pipe that
+// the lead-pipe scan's fan reaches it. Head-relative (toward the chin,
+// not screen-down), so the pitch rides every turn and tilt of the head.
+// The same angle is also the screen-relative CEILING the delivered
+// normal is clamped under: it never points up, always at least this far
+// below the horizontal.
+export const NORMAL_PITCH_DOWN_RADIANS = (15 * Math.PI) / 180;
+
+// The shared eye-and-nose measurement under faceNormal and lipColumnDown:
+// the aspect-corrected eye span, the nose's offset from the eye midpoint,
+// and the face-down direction (the eye line's perpendicular signed toward
+// the nose). Null on a degenerate eye span or a nose on the eye line.
+interface EyeNoseFrame {
+  span: number;
+  noseX: number;
+  noseY: number;
+  downX: number;
+  downY: number;
+}
+
+function eyeNoseFrame(face: FacePose, aspect: number): EyeNoseFrame | null {
+  const rightEye = face.keypoints[FACE_RIGHT_EYE];
+  const leftEye = face.keypoints[FACE_LEFT_EYE];
+  const nose = face.keypoints[FACE_NOSE];
+  if (!rightEye || !leftEye || !nose) return null;
+  const ex = (leftEye.x - rightEye.x) * aspect;
+  const ey = leftEye.y - rightEye.y;
+  const span = Math.hypot(ex, ey);
+  if (span < 1e-6) return null;
+  const midX = ((leftEye.x + rightEye.x) / 2) * aspect;
+  const midY = (leftEye.y + rightEye.y) / 2;
+  let downX = -ey / span;
+  let downY = ex / span;
+  const noseX = nose.x * aspect - midX;
+  const noseY = nose.y - midY;
+  const drop = noseX * downX + noseY * downY;
+  if (Math.abs(drop) < span * FACE_FRAME_MIN_NOSE_SPANS) return null;
+  if (drop < 0) {
+    downX = -downX;
+    downY = -downY;
+  }
+  return { span, noseX, noseY, downX, downY };
+}
+
+// THE LIP COLUMN's direction: the face-down unit vector, in
+// aspect-corrected scene axes, along which an embouchure must sit on the
+// lips. The lead-pipe scan seeks the exact mouthpiece contact along it.
+// Null on a degenerate face (no eye span, or the nose on the eye line).
+export function lipColumnDown(
+  face: FacePose, aspect: number,
+): { x: number; y: number } | null {
+  const frame = eyeNoseFrame(face, aspect);
+  return frame ? { x: frame.downX, y: frame.downY } : null;
+}
+
+export function faceNormal(face: FacePose, aspect: number): ScenePoint | null {
+  const frame = eyeNoseFrame(face, aspect);
+  if (!frame) return null;
+  const offX = frame.noseX - frame.downX * NOSE_SEAT_DROP_EYE_SPANS * frame.span;
+  const offY = frame.noseY - frame.downY * NOSE_SEAT_DROP_EYE_SPANS * frame.span;
+  const planar = Math.hypot(offX, offY);
+  const sine = Math.min(1, planar / (NOSE_PROTRUSION_EYE_SPANS * frame.span));
+  let x = 0;
+  let y = 0;
+  let z = -1;
+  if (sine > 0) {
+    x = (offX / planar) * sine;
+    y = (offY / planar) * sine;
+    z = -Math.sqrt(1 - sine * sine);
+  }
+  // THE DOWNWARD PITCH: rotate the unit normal toward face-down (the
+  // frame's planar unit, in the same axes) by the fixed angle — face-down's
+  // component perpendicular to the normal spans the rotation plane. A
+  // normal already ON face-down (a fully pitched head at the planar clamp)
+  // has no such plane and passes through unrotated.
+  const dot = x * frame.downX + y * frame.downY;
+  const perpX = frame.downX - x * dot;
+  const perpY = frame.downY - y * dot;
+  const perpZ = -z * dot;
+  const perp = Math.hypot(perpX, perpY, perpZ);
+  const cos = Math.cos(NORMAL_PITCH_DOWN_RADIANS);
+  const sin = Math.sin(NORMAL_PITCH_DOWN_RADIANS);
+  if (perp > 1e-9) {
+    const pitchedX = x * cos + (perpX / perp) * sin;
+    const pitchedY = y * cos + (perpY / perp) * sin;
+    const pitchedZ = z * cos + (perpZ / perp) * sin;
+    x = pitchedX;
+    y = pitchedY;
+    z = pitchedZ;
+  }
+  // THE NORMAL NEVER POINTS UP: the face of a player always points a
+  // LITTLE DOWN — an instrument hangs below the face, and the pose model's
+  // rough nose point can read a neutral face as tilted up — so the
+  // delivered direction is clamped to a CEILING of the fixed pitch BELOW
+  // THE HORIZONTAL (screen-relative, scene y up): a direction above it
+  // keeps its horizontal pointing and is lowered onto the ceiling,
+  // staying unit length (cos is exactly the clamped level magnitude,
+  // sqrt(1 − sin²)).
+  const ceiling = -sin;
+  if (y > ceiling) {
+    const level = Math.hypot(x, z);
+    if (level > 1e-9) {
+      x = (x / level) * cos;
+      z = (z / level) * cos;
+    } else {
+      x = 0;
+      z = -cos;
+    }
+    y = ceiling;
+  }
+  return { x, y, z };
+}
+
 
 // One smoothed point, with a timestamp-keyed exponential blend: the weight
 // comes from the gap between consecutive frame timestamps, never the wall
@@ -184,52 +396,6 @@ export class PointStabilizer {
   }
 }
 
-// Orders a face feature's connection list into closed rings, so no
-// contour's landmark indices are ever hardcoded. The landmarker's static
-// lists are DIRECTED EDGES, and not every feature is listed as one cycle:
-// each eye and each lip ring come as TWO open arcs sharing their endpoints
-// (upper and lower lid, upper and lower lip), which a directed walk would
-// split — dropping one arc and leaving the other open. The walk is
-// therefore UNDIRECTED, consuming each edge once: shared-endpoint arcs
-// merge into one closed ring, while true cycles (the face oval, the iris
-// rims) walk unchanged. Each ring is ordered edge-to-edge and closes back
-// onto its first point (which is not repeated).
-export const connectionRings = (
-  connections: ReadonlyArray<{ start: number; end: number }>,
-): number[][] => {
-  const adjacency = new Map<number, number[]>();
-  const add = (a: number, b: number): void => {
-    const list = adjacency.get(a);
-    if (list) list.push(b);
-    else adjacency.set(a, [b]);
-  };
-  for (const edge of connections) {
-    add(edge.start, edge.end);
-    add(edge.end, edge.start);
-  }
-  const edgeKey = (a: number, b: number): string =>
-    a <= b ? `${a}:${b}` : `${b}:${a}`;
-  const used = new Set<string>();
-  const visited = new Set<number>();
-  const rings: number[][] = [];
-  for (const edge of connections) {
-    if (visited.has(edge.start)) continue;
-    const ring: number[] = [];
-    let node = edge.start;
-    while (!visited.has(node)) {
-      visited.add(node);
-      ring.push(node);
-      const neighbour = (adjacency.get(node) ?? [])
-        .find(other => !used.has(edgeKey(node, other)));
-      if (neighbour === undefined) break;
-      used.add(edgeKey(node, neighbour));
-      node = neighbour;
-    }
-    if (ring.length > 1) rings.push(ring);
-  }
-  return rings;
-};
-
 // THE FACE FRAME: eye-and-nose-anchored coordinates for the face points an
 // instrument can cover — THE EYES AND THE NOSE are the features a horn at
 // the lips never hides and the trackers hold most reliably, so FACE
@@ -314,8 +480,8 @@ export function fromHeadSeat(
 // both shrink the projected eye→nose drop relative to the in-plane
 // eye→mouth drop, so the ratio runs higher than ruler anthropometry
 // suggests. No mouth measurement is ever needed: the eyes and the nose
-// place it, and the seat memory refines the placement per face while the
-// lips are seen clear.
+// place it — a horn pressing on the lips cannot move a mouth that was
+// never measured.
 export const NOMINAL_MOUTH_NOSE_FACTOR = 1.8;
 
 export function nominalMouth(frame: HeadFrame, nose: ScenePoint): ScenePoint {
@@ -326,43 +492,51 @@ export function nominalMouth(frame: HeadFrame, nose: ScenePoint): ScenePoint {
   }, nose.z);
 }
 
-// SEAT MEMORY for the face points a held instrument covers: while a point
-// is CLEAR, learn() blends its head-frame seat slowly and passes the live
-// measurement through; while it is OCCLUDED (a mouthpiece on the lips),
-// place() returns the remembered seat in the CURRENT head frame — the point
-// rides the head, which the upper face keeps tracking reliably, instead of
-// wobbling with the occluder. A point never seen clear passes through
-// unchanged.
-export class HeadSeatMemory {
-  private seats = new Map<string, HeadSeat>();
+// THE LIP CALIBRATION: the pose model DOES deliver mouth-corner landmarks,
+// but they are exactly what a mouthpiece covers and drags, so they are
+// never used directly — while they can be seen, their midpoint slowly
+// TEACHES this calibration the subject's own LIP SEAT in the face frame
+// (eye-span units, so the seat rides every turn, tilt, and camera
+// distance), and the delivered mouth is always PLACED from the eyes and
+// the nose through that learned seat; before anything is learned it falls
+// back to the canonical nose drop (nominalMouth). A measurement only
+// counts when it looks like lips — farther down the face than the nose,
+// within MOUTH_SEAT_MAX_NOSE_FACTOR times the nose drop — and the slow
+// blend (MOUTH_SEAT_BLEND per frame after the first snap) means a brief
+// false reading barely moves the seat. Forgotten on camera start/stop.
+export const MOUTH_SEAT_BLEND = 0.05;
+export const MOUTH_SEAT_MAX_NOSE_FACTOR = 3;
 
-  constructor(private blend = 0.2) {}
+export class MouthCalibration {
+  private seat: HeadSeat | null = null;
 
-  learn(key: string, frame: HeadFrame, point: ScenePoint): ScenePoint {
-    const seat = toHeadSeat(frame, point);
-    const held = this.seats.get(key);
-    if (held) {
-      held.along += (seat.along - held.along) * this.blend;
-      held.above += (seat.above - held.above) * this.blend;
-    } else {
-      this.seats.set(key, seat);
+  learn(frame: HeadFrame, measured: ScenePoint, nose: ScenePoint): void {
+    const noseSeat = toHeadSeat(frame, nose);
+    const seat = toHeadSeat(frame, measured);
+    if (seat.above <= noseSeat.above ||
+        seat.above > noseSeat.above * MOUTH_SEAT_MAX_NOSE_FACTOR) {
+      return;
     }
-    return point;
+    if (!this.seat) {
+      this.seat = seat;
+      return;
+    }
+    this.seat = {
+      along: this.seat.along +
+        (seat.along - this.seat.along) * MOUTH_SEAT_BLEND,
+      above: this.seat.above +
+        (seat.above - this.seat.above) * MOUTH_SEAT_BLEND,
+    };
   }
 
-  place(key: string, frame: HeadFrame, point: ScenePoint): ScenePoint {
-    const held = this.seats.get(key);
-    return held ? fromHeadSeat(frame, held, point.z) : point;
-  }
-
-  // Whether a seat was ever learned: callers with a better prior than the
-  // live point (the nose-derived nominal mouth) check before place().
-  has(key: string): boolean {
-    return this.seats.has(key);
+  place(frame: HeadFrame, nose: ScenePoint): ScenePoint {
+    return this.seat
+      ? fromHeadSeat(frame, this.seat, nose.z)
+      : nominalMouth(frame, nose);
   }
 
   forget(): void {
-    this.seats.clear();
+    this.seat = null;
   }
 }
 

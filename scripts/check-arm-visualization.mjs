@@ -6,9 +6,12 @@
 // remembered arm); the whole figure is PURE LINE WORK — no joint spheres
 // anywhere, NO WRIST JOINT (the arm line runs elbow→palm and no drawn
 // line touches the wrist), and NO hand or finger drawing at all (the app
-// tracks no hands); a coasted arm ghosts its lines; an arm absent from the
-// frame hides. NullEngine and synthetic ArmPose frames — no webcam, no
-// models.
+// tracks no hands); given the instrument line, each arm EXTENDS past the
+// palm along the forearm to its CLOSEST PASSING of it — the crossing when
+// ahead within a grip's reach, clamped to that reach when farther, and
+// collapsed when the crossing is behind the palm or the arm runs along
+// the line; a coasted arm ghosts its lines; an arm absent from the frame
+// hides. NullEngine and synthetic ArmPose frames — no webcam, no models.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -81,6 +84,37 @@ assert.ok(hasVertexAt(0, 0.05 * 7), 'The arm line ends at the palm');
 assert.ok(!hasVertexAt(-0.05 * 7, 0),
   'NO WRIST JOINT: no drawn line touches the wrist');
 
+// THE EXTENSION to the instrument line's closest passing. The fixture
+// forearm runs elbow (-1.4, -0.7) → palm (0, 0.35) in world: unit
+// (0.8, 0.6), length 1.75, so the grip's reach caps at 2.625.
+// A face-down instrument line at x = 0.8 crosses one forearm length out:
+// the arm extends exactly to the crossing, world (0.8, 0.95).
+context.aim = { x: 0.8, y: 5, dirX: 0, dirY: -1 };
+vm.runInContext('arms.update(frame, 1, aim)', context);
+assert.ok(hasVertexAt(0.8, 0.95),
+  'The arm extends past the palm to its crossing with the instrument line');
+// A line crossing beyond the grip's reach clamps the extension to the
+// reach — the closest the arm can get: world (2.1, 1.925).
+context.aim = { x: 4, y: 5, dirX: 0, dirY: -1 };
+vm.runInContext('arms.update(frame, 1, aim)', context);
+assert.ok(hasVertexAt(2.1, 1.925) && !hasVertexAt(4, 3.35),
+  'A crossing beyond the reach clamps the extension to its closest passing');
+// A crossing BEHIND the palm never extends: the closest passing is the
+// palm itself.
+context.aim = { x: -0.8, y: 5, dirX: 0, dirY: -1 };
+vm.runInContext('arms.update(frame, 1, aim)', context);
+assert.ok(!hasVertexAt(-0.8, -0.25),
+  'A crossing behind the palm draws no extension');
+// An arm running along the line has no stable closest passing: collapsed.
+context.aim = { x: 0.8, y: 5, dirX: 0.8, dirY: 0.6 };
+vm.runInContext('arms.update(frame, 1, aim)', context);
+assert.ok(!hasVertexAt(2.1, 1.925),
+  'An arm along the instrument line draws no extension');
+// And with no instrument line at all, the arm still ends at the palm.
+vm.runInContext('arms.update(frame, 1)', context);
+assert.ok(!hasVertexAt(0.8, 0.95) && hasVertexAt(0, 0.35),
+  'No instrument line, no extension: the arm ends at the palm');
+
 // Switching the frame to the right arm switches the visual.
 context.frame = [arm('right')];
 vm.runInContext('arms.update(frame, 1)', context);
@@ -116,5 +150,8 @@ scene.dispose();
 engine.dispose();
 console.log('Arm visualization checks passed: visuals for both sides drawn only for the ' +
   'poses passed, pure line work with no joint spheres and NO WRIST JOINT (a ' +
-  'shoulder→elbow→palm line, no hand or finger drawing), coasted ' +
+  'shoulder→elbow→palm line, no hand or finger drawing), each arm extended ' +
+  'past the palm to its closest passing of the instrument line (the ' +
+  'crossing when ahead within the grip\'s reach, clamped when farther, ' +
+  'collapsed when behind or along the line, or without a line), coasted ' +
   'ghosting, hidden when absent, and world depth held behind the nearest plane.');

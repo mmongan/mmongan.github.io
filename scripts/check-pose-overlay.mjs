@@ -5,9 +5,9 @@
 // the video's pixels around every tracked body point (arm joints and face
 // keypoints, scene points mapped back through toScenePoint), reaching above
 // a tracked face by the ear-span head-top allowance, padded and clamped to
-// the frame. Cleared with nothing tracked, and untouched while the video
-// has no dimensions. Stub canvas recording its 2D calls — no DOM, no
-// webcam, no Babylon.
+// the frame. Cleared with nothing tracked,
+// and untouched while the video has no dimensions. Stub canvas recording
+// its 2D calls — no DOM, no webcam, no Babylon.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -30,6 +30,11 @@ const context2d = {
   strokeStyle: '',
   clearRect: (...args) => calls.push(['clearRect', '', ...args]),
   strokeRect: (...args) => calls.push(['strokeRect', context2d.strokeStyle, ...args]),
+  beginPath: () => calls.push(['beginPath', '']),
+  moveTo: (...args) => calls.push(['moveTo', '', ...args]),
+  lineTo: (...args) => calls.push(['lineTo', '', ...args]),
+  closePath: () => calls.push(['closePath', '']),
+  stroke: () => calls.push(['stroke', context2d.strokeStyle]),
 };
 const canvas = { width: 300, height: 150, getContext: () => context2d };
 const video = { videoWidth: 0, videoHeight: 0 };
@@ -123,5 +128,6 @@ assert.equal(boxes('strokeRect', CYAN).length, 0, 'Nothing tracked draws no body
 
 console.log('Pose overlay checks passed: the detection-area box drawn on the video around ' +
   'all tracked arm joints and face keypoints, reaching above the face for the top of the ' +
-  'head, padded, clamped to the frame, cleared when nothing is tracked, and idle without ' +
-  'video dimensions.');
+  'head, padded, clamped to the frame, ' +
+  'cleared when nothing is tracked, and ' +
+  'idle without video dimensions.');
