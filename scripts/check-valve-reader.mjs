@@ -40,7 +40,7 @@ const nullDoc = { createElement: () => ({ getContext: () => null }) };
 const reader = new ValveReader(nullDoc);
 const read = (luma, _seatOffsetX = 0, _seatOffsetY = 0,
   target = reader, placement = undefined) =>
-  target.read(luma, 128, 80, placement, { x: 64, y: 90 });
+  target.read(luma, 128, 80, placement, { x: 64, y: 64 });
 
 // The fixture: a 128-square window, pipe direction (1, 0) — the travel
 // axis points screen-up — one ear span 80 px, the seat at the window
@@ -139,7 +139,7 @@ for (let y = 70; y <= 72; y += 1) {
   for (let x = 58; x <= 70; x += 1) bellLuma[y * 128 + x] = 140;
 }
 const bell = findBellTubeReference(
-  bellLuma, 128, 64, 64, 90);
+  bellLuma, 128, 64, 64, 64);
 assert.ok(bell && bell.endX - bell.startX > 50 &&
   Math.abs(bell.startY - bell.endY) <= 2,
   'The longest line above the left palm is marked as the bell tube');
@@ -150,7 +150,6 @@ assert.ok(allNull(read(empty)), 'A bare window reads null on every valve');
 // AT REST the exposed stem IS the reading, measured absolutely on the
 // first frame, each line on its own stem.
 let estimates = read(frame([REST, REST, REST]));
-console.log(estimates[0].orthogonalReference);
 estimates.forEach((estimate, i) => {
   assert.ok(near(estimate.distanceFromClosed, RESTING) &&
     near(estimate.fraction, RESTING / 0.11) && estimate.fingerDrop === 0,

@@ -375,7 +375,50 @@ export function findBellTubeReference(
     VALVE_SPACING_EAR_SPANS * earSpanPx * 2.2);
   let best: { startX: number; startY: number; endX: number; endY: number;
     rank: number } | null = null;
+  let bestVote = 0;
   const search = BELL_TUBE_SEARCH_EAR_SPANS * earSpanPx;
+  // Direct horizontal vote: the left palm anchors the valve block, and
+  // a broad edge immediately above it is the strongest bell-tube evidence.
+  for (let y = palmY - search; y <= palmY - earSpanPx * 0.03; y += 1) {
+    const steps: { u: number; value: number }[] = [];
+    for (let x = palmX - span; x <= palmX + span; x += 2) {
+      const above = sample(contrast, size, x, y - probe);
+      const below = sample(contrast, size, x, y + probe);
+      if (Number.isFinite(above) && Number.isFinite(below)) {
+        steps.push({ u: x, value: above - below });
+      }
+    }
+    if (steps.length < 8) continue;
+    let i = 0;
+    while (i < steps.length) {
+      if (Math.abs(steps[i].value) < BELL_TUBE_STEP_LUMA) {
+        i += 1;
+        continue;
+      }
+      const sign = Math.sign(steps[i].value);
+      const runStart = i;
+      let sumStrength = 0;
+      while (i < steps.length &&
+          Math.abs(steps[i].value) >= BELL_TUBE_STEP_LUMA &&
+          Math.sign(steps[i].value) === sign) {
+        sumStrength += Math.abs(steps[i].value);
+        i += 1;
+      }
+      const runEnd = i - 1;
+      const length = steps[runEnd].u - steps[runStart].u;
+      const rank = length * (sumStrength / (runEnd - runStart + 1));
+      if (length >= earSpanPx * 0.25 &&
+          (!best || rank > best.rank)) {
+        best = {
+          startX: steps[runStart].u,
+          startY: y,
+          endX: steps[runEnd].u,
+          endY: y,
+          rank,
+        };
+      }
+    }
+  }
   // The left palm wraps the valve block, so its position is the primary
   // block/pipe reference. Seek candidate bell-tube lines only above it.
   const screenUpX = 0;
@@ -386,6 +429,10 @@ export function findBellTubeReference(
     const dY = Math.sin(angle);
     const nX = -dY;
     const nY = dX;
+    let angleVote = 0;
+    let angleBest:
+      { startX: number; startY: number; endX: number; endY: number;
+        rank: number } | null = null;
     for (let height = earSpanPx * 0.03;
       height <= search; height += 1) {
       const centerX = palmX + screenUpX * height;
@@ -420,12 +467,11 @@ export function findBellTubeReference(
         }
         const runEnd = i - 1;
         const length = steps[runEnd].u - steps[runStart].u;
-        const proximity = 1 - Math.min(height / search, 1);
-        const rank = length * (sumStrength / (runEnd - runStart + 1)) *
-          (0.25 + 0.75 * proximity);
+        const rank = length * (sumStrength / (runEnd - runStart + 1));
+        angleVote += rank;
         if (length >= earSpanPx * 0.25 &&
-            (!best || rank > best.rank)) {
-          best = {
+            (!angleBest || rank > angleBest.rank)) {
+          angleBest = {
             startX: centerX + dX * steps[runStart].u,
             startY: centerY + dY * steps[runStart].u,
             endX: centerX + dX * steps[runEnd].u,
@@ -434,6 +480,16 @@ export function findBellTubeReference(
           };
         }
       }
+    }
+    if (angleBest && angleVote > bestVote) {
+      bestVote = angleVote;
+      best = {
+        startX: angleBest.startX,
+        startY: angleBest.startY,
+        endX: angleBest.endX,
+        endY: angleBest.endY,
+        rank: angleVote,
+      };
     }
   }
   return best;
@@ -612,9 +668,7 @@ export class ValveReader {
     const seatY = (orthogonalReference.startY + orthogonalReference.endY) / 2;
     let stemAxisX = -dY;
     let stemAxisY = dX;
-    const palmDeltaX = bellReferencePoint.x - seatX;
-    const palmDeltaY = bellReferencePoint.y - seatY;
-    if (stemAxisX * palmDeltaX + stemAxisY * palmDeltaY < 0) {
+    if (stemAxisY > 0) {
       stemAxisX = -stemAxisX;
       stemAxisY = -stemAxisY;
     }
