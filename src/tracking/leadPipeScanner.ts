@@ -122,6 +122,7 @@ export interface PipeAim {
   anchor: ScenePoint;
   dirX: number;
   dirY: number;
+  coasted: boolean;
 }
 
 // One ridge centre a trace sample found: its distance out along the
@@ -246,6 +247,7 @@ export class LeadPipeScanner {
       },
       dirX: Math.cos(angle),
       dirY: Math.sin(angle),
+      coasted: this.misses > 0,
     };
   }
 

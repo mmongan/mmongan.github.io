@@ -7,8 +7,9 @@
 // flat seventh partial skipped, written = concert + 2 for a Bb
 // trumpet; pedals and altissimo read null); frames with a scanned
 // window AND a fingered note are kept as `held` records — stamped
-// with the note, its stability, the window geometry, the reader's
-// estimates, and the PNG window — and scanned GAP frames between two
+// with the note, its stability, the window geometry, whether the pipe
+// was located, the reader's estimates (the classifier's pressed
+// probability among them), and the PNG window — and scanned GAP frames between two
 // notes resolve BY LOOKAHEAD into `transition` records labeled from
 // the last fingering to the next (a rest past TRANSITION_MAX_MS, a
 // gap before the first note, and pending frames left at stop label
@@ -92,11 +93,16 @@ context.windowValue = {
   earSpanPx: 80,
   seatOffsetX: 0,
   seatOffsetY: 0.25,
+  pipeLocated: true,
 };
+// The same window read without a located pipe (the face-direction
+// regime): the record says which regime it was captured in.
+context.unlocatedValue = { ...context.windowValue, pipeLocated: false };
 context.readingValue =
   { frequency: 220, note: 'A3', cents: 1.2, clarity: 0.95 };
 context.estimatesValue = [
-  { distanceFromClosed: 0.08, fraction: 0.73, fingerDrop: 0 },
+  { distanceFromClosed: 0.08, fraction: 0.73, fingerDrop: 0,
+    pressedProbability: 0.73123 },
   { distanceFromClosed: 0, fraction: 0, fingerDrop: 0.08 },
   { distanceFromClosed: null, fraction: null, fingerDrop: null },
 ];
@@ -119,7 +125,7 @@ assert.equal(run('frames'), 1, 'A labeled frame is kept');
 assert.equal(capture('null', 'readingValue', 'null', 1033), false,
   'A skipped frame reports itself skipped');
 assert.equal(run('frames'), 1, 'No window, nothing kept');
-capture('windowValue', 'null', 'null', 1066);
+capture('unlocatedValue', 'null', 'null', 1066);
 assert.equal(run('frames'), 1,
   'A scanned gap frame is not written yet: it waits for the next note');
 capture('windowValue', 'readingValue', 'null', 1100);
@@ -184,6 +190,15 @@ assert.equal(records[3].stableMs, 300,
 assert.deepEqual(records[0].estimates[1],
   { distanceFromClosed: 0, fraction: 0, fingerDrop: 0.08 },
   'The reader\'s own estimates ride along for comparison');
+assert.equal(records[0].estimates[0].pressedProbability, 0.731,
+  'The classifier\'s pressed probability rides along, rounded to a ' +
+  'thousandth');
+assert.ok(!('pressedProbability' in records[0].estimates[1]),
+  'A valve without a classifier result writes no probability field');
+assert.deepEqual(records.map(record => record.pipeLocated),
+  [true, false, true, true],
+  'Each record says whether its window was read with a located pipe — a ' +
+  'transition record keeps the flag of its own frame');
 assert.equal(records[1].estimates, null,
   'A frame without estimates records null');
 
@@ -233,7 +248,9 @@ console.log('Valve-dataset-recorder checks passed: the fingering table ' +
   'and altissimo null); frames with a scanned window AND a fingered ' +
   'sounding note are kept as held records — stamped with the note, a ' +
   'stability clock that resets through silence, the window geometry, ' +
-  'the reader\'s estimates, and the PNG window — scanned gap frames ' +
+  'whether the pipe was located, the reader\'s estimates (the ' +
+  'classifier\'s pressed probability included), and the PNG window — ' +
+  'scanned gap frames ' +
   'resolve BY LOOKAHEAD into transition records labeled from the last ' +
   'fingering to the next (gaps before the first note, rests past the ' +
   'window, and buffers left at stop label nothing), all downloaded as ' +

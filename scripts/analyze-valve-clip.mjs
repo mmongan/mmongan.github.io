@@ -6,9 +6,12 @@
 // valve-crop inset composited into a recorded take, printing each
 // valve's estimated distance from closed per frame. The recorded inset
 // IS the captured window (VALVE_CROP_EAR_SPANS square on the ear
-// ruler), so one ear span is a fixed 1/1.6 of its side and no tracking
-// is needed — only where the inset sits in the clip and which way the
-// pipe points in it.
+// ruler), so one ear span is a fixed 1/2.0 of its side and no tracking
+// is needed — only where the inset sits in the clip, which way the
+// pipe points in it, and where valve 2 stands on the pipe line (the
+// stems are a fixed reach, VALVE_STEM_REACH_EAR_SPANS, out along the
+// pipe from the mouthpiece; the reader fits the bank within its reach
+// tolerance of that seat).
 //
 // Decoding needs ffmpeg (Node cannot decode VP9): a system `ffmpeg` on
 // PATH, the FFMPEG environment variable, or
@@ -16,7 +19,7 @@
 //
 // Usage:
 //   node scripts/analyze-valve-clip.mjs CLIP --inset X,Y,S --angle DEG
-//     [--fps N]
+//     [--seat-offset-x DX] [--seat-offset-y DY] [--fps N]
 //   --inset  the inset square in CLIP pixels: left X, top Y, side S
 //            (the recorder puts it at the bottom-right, 160 CSS px and
 //            a 12 CSS px margin scaled by the recording pixel ratio —
@@ -25,20 +28,21 @@
 //            INSET, in degrees clockwise from screen-right (the inset
 //            is mirrored like the preview; y runs down, so a horn
 //            sloping down-left is around 200).
-//   --seat-offset-y  seat position below the inset centre, in ear spans
-//                    (default 0.25; use 0 for older centred-seat clips).
+//   --seat-offset-x, --seat-offset-y  where valve 2 stands on the pipe
+//            line, as seen in the inset: its offset right of and below
+//            the inset centre, in ear spans (defaults 0 and 0.25, the
+//            crop's own seat; use 0 and 0 for older centred-seat clips).
 //   --fps    resample the clip to this rate first (default: native).
 
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import vm from 'node:vm';
 
 const READ_PIXELS = 128;
 const FRAME_BYTES = READ_PIXELS * READ_PIXELS;
-// The inset captures VALVE_CROP_EAR_SPANS (1.6) ear spans across its
+// The inset captures VALVE_CROP_EAR_SPANS (2.0) ear spans across its
 // square, so downscaled to READ_PIXELS one ear span is this many.
-const EAR_SPAN_PX = READ_PIXELS / 1.6;
+const EAR_SPAN_PX = READ_PIXELS / 2.0;
 
 const args = process.argv.slice(2);
 const clip = args.find(arg => !arg.startsWith('--'));
@@ -48,34 +52,35 @@ const option = name => {
 };
 const inset = (option('inset') ?? '').split(',').map(Number);
 const angle = Number(option('angle'));
+const seatOffsetX = option('seat-offset-x')
+  ? Number(option('seat-offset-x')) : 0;
 const seatOffsetY = option('seat-offset-y')
   ? Number(option('seat-offset-y')) : 0.25;
 const fps = option('fps') ? Number(option('fps')) : null;
 if (!clip || inset.length !== 3 || inset.some(value => !Number.isFinite(value)) ||
-    !Number.isFinite(angle) || !Number.isFinite(seatOffsetY)) {
+    !Number.isFinite(angle) || !Number.isFinite(seatOffsetX) ||
+    !Number.isFinite(seatOffsetY)) {
   console.error('Usage: node scripts/analyze-valve-clip.mjs CLIP ' +
-    '--inset X,Y,S --angle DEG [--fps N]');
+    '--inset X,Y,S --angle DEG [--seat-offset-x DX] [--seat-offset-y DY] ' +
+    '[--fps N]');
   process.exit(1);
 }
 const [insetX, insetY, insetSide] = inset;
 const pipeX = Math.cos((angle * Math.PI) / 180);
 const pipeY = Math.sin((angle * Math.PI) / 180);
 
-// The reader's pure core, loaded exactly as the standalone checks load
-// it — no canvas, no DOM.
-const context = vm.createContext({});
-const source = readFileSync(
-  new URL('../src/tracking/valveReader.ts', import.meta.url), 'utf8');
-vm.runInContext(stripTypeScriptTypes(source, { mode: 'transform' })
-  .replace(/^import[\s\S]*?;\r?$/gm, '').replace(/export /g, ''), context);
-context.docValue = { createElement: () => ({ getContext: () => null }) };
-vm.runInContext('globalThis.reader = new ValveReader(docValue)', context);
-const read = luma => {
-  context.lumaValue = luma;
-  return vm.runInContext(
-    `reader.read(lumaValue, ${READ_PIXELS}, ${pipeX}, ${pipeY}, ` +
-    `${EAR_SPAN_PX}, 0, ${seatOffsetY})`, context);
-};
+// The reader's pure core, loaded exactly as the standalone check loads
+// it (a native module: the bank fit is slow inside a vm context) — no
+// canvas, no DOM.
+const source = stripTypeScriptTypes(readFileSync(
+  new URL('../src/tracking/valveReader.ts', import.meta.url), 'utf8'),
+{ mode: 'transform' });
+const { ValveReader } = await import(
+  `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const reader = new ValveReader(
+  { createElement: () => ({ getContext: () => null }) });
+const read = luma => reader.read(luma, READ_PIXELS, pipeX, pipeY,
+  EAR_SPAN_PX, seatOffsetX, seatOffsetY);
 
 // ffmpeg: FFMPEG env, the optional @ffmpeg-installer package, or PATH.
 let ffmpeg = process.env.FFMPEG ?? null;
@@ -107,7 +112,12 @@ decoder.on('error', error => {
 const format = estimate => (estimate.fraction === null ? '  -  '
   : `${estimate.fraction.toFixed(2)} (${estimate.distanceFromClosed
     .toFixed(3)} es${estimate.fingerDrop === null ? ''
-    : `, drop ${estimate.fingerDrop.toFixed(3)}`})`);
+    : `, drop ${estimate.fingerDrop.toFixed(3)}`}${estimate.orthogonalReference
+      ? `, tube ${estimate.orthogonalReference.startX.toFixed(1)},` +
+        `${estimate.orthogonalReference.startY.toFixed(1)}→` +
+        `${estimate.orthogonalReference.endX.toFixed(1)},` +
+        `${estimate.orthogonalReference.endY.toFixed(1)}`
+      : ', tube -'})`);
 let pending = Buffer.alloc(0);
 let frameIndex = 0;
 const seen = [0, 0, 0];

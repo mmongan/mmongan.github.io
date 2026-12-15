@@ -16,12 +16,15 @@ import { FaceVisualization } from './body/faceVisualization';
 import { FaceNormalLine } from './body/faceNormalLine';
 import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
 import { BodyTracker } from './tracking/bodyTracker';
-import { LeadPipeScanner } from './tracking/leadPipeScanner';
+import { LeadPipeScanner, type PipeAim } from './tracking/leadPipeScanner';
 import {
   PREFERRED_INPUT_PATTERN, listInputs,
 } from './tracking/mediaInputs';
-import { PitchDetector, levelMeterFraction } from './tracking/pitchDetector';
+import {
+  PitchDetector, levelMeterFraction,
+} from './tracking/pitchDetector';
 import { ValveReader } from './tracking/valveReader';
+import { loadValveClassifier } from './tracking/valveClassifierWorkerRunner';
 import type { ArmPose, FacePose, Side } from './tracking/bodyPose';
 import { PoseOverlay } from './ui/poseOverlay';
 import { TrainingGuide } from './ui/trainingGuide';
@@ -89,10 +92,16 @@ const poseOverlay = new PoseOverlay(poseOverlayCanvas, cameraPreview);
 // states around the fingers on the valves — on-device, like everything
 // else.
 const valveCrop = new ValveCrop(valveCropCanvas, cameraPreview);
-// The valve reader measures inside the crop's captured window: each
-// valve's position as its distance from closed, drawn as gauge bars on
-// the inset.
+// The valve reader measures inside the crop's captured window for
+// dataset capture; detected stem lines are drawn over the inset instead
+// of numeric estimates.
 const valveReader = new ValveReader();
+// The valve classifier — a small network trained offline on the labeled
+// dataset capture — runs in a worker and rides the reader, attaching a
+// pressed probability to each valve's estimate. The weights are bundled
+// with the app and read on-device; without them (or without workers) the
+// app simply has no classifier.
+void loadValveClassifier().then(classifier => valveReader.setClassifier(classifier));
 // Records the composited on-screen view to a LOCAL download — on-device
 // like the tracking itself; nothing is uploaded. The pitch detector's
 // microphone rides along as the take's sound.
@@ -409,11 +418,14 @@ engine.runRenderLoop(() => {
     // gripping hand. It returns the drawn instrument line, so the arms
     // (drawn after it) can extend onto it.
     let aimLine: AimLine | null = null;
+    let pipeAim: PipeAim | null = null;
     runFrameStage('face-normal', () => {
       aimLine = faceNormalLine.update(latestFace, rememberedPoses, videoAspect(),
-        (mouth, grip, dirX, dirY, downX, downY, earSpan) =>
-          leadPipeScanner.scan(cameraPreview, mouth, grip, dirX, dirY,
-            downX, downY, earSpan, videoAspect()));
+        (mouth, grip, dirX, dirY, downX, downY, earSpan) => {
+          pipeAim = leadPipeScanner.scan(cameraPreview, mouth, grip,
+            dirX, dirY, downX, downY, earSpan, videoAspect());
+          return pipeAim;
+        });
     });
     runFrameStage('arms', () =>
       arms.update(rememberedPoses, videoAspect(), aimLine));
@@ -421,9 +433,10 @@ engine.runRenderLoop(() => {
     // centred on the valve seat — the fixed reach from the delivered
     // mouth along the facing direction, located by the tracked
     // landmarks alone — so the three valves stay in view at any angle.
-    runFrameStage('valve-crop', () =>
+    runFrameStage('valve-crop', () => {
       valveCrop.update(latestFace, rememberedPoses, videoAspect(), aimLine,
-        valveReader));
+        valveReader, pipeAim);
+    });
     // The labeled dataset capture: the window the reader just scanned
     // (consume-once — a hidden crop re-serves nothing), stamped with
     // the sounding note's fingering. Runs with the scans, not the

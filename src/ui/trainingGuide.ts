@@ -38,8 +38,8 @@ import {
 } from '../tracking/trumpetFingering';
 
 // Labeled frames a prompt must put into the dataset before the guide
-// advances — about a comfortable held note per prompt.
-export const GUIDE_NOTE_FRAMES = 45;
+// advances — a brief held note per prompt.
+export const GUIDE_NOTE_FRAMES = 15;
 // The prompted chromatic octave, written pitch: C4 up to C5 and back.
 export const GUIDE_LOW_WRITTEN_MIDI = 60;
 export const GUIDE_HIGH_WRITTEN_MIDI = 72;

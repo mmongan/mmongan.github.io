@@ -8,9 +8,9 @@
 // combinations) and kept; stopping downloads ONE JSON-LINES file, a
 // record per frame — the raw 128-square read window as a PNG data URL
 // (unmirrored, no gauge bars: exactly what the reader saw), the note,
-// its frequency, cents and clarity, the implied fingering, the pipe
-// direction and ear ruler in window pixels, the reader's own estimates
-// for comparison, and `stableMs`: how long the same note has been
+// its frequency, cents and clarity, the implied fingering, the ear ruler
+// in window pixels, and the reader's own estimates for comparison
+// (including any attached valve classifier probability), plus `stableMs`: how long the same note has been
 // sounding, so a trainer can drop frames near note changes. TWO KINDS
 // of record: `held` frames carry a sounding, fingered note — and
 // TRANSITIONS are kept too, BY LOOKAHEAD: the gap between two notes is
@@ -44,23 +44,33 @@ interface PendingFrame {
   frequency: number | null;
   cents: number | null;
   clarity: number | null;
-  pipeX: number;
-  pipeY: number;
   earSpanPx: number;
-  seatOffsetX: number;
-  seatOffsetY: number;
   estimates: ReturnType<typeof mapEstimates>;
   window: string;
 }
 
+// The estimates as written to a record; `pressedProbability` appears
+// only when a classifier was attached and had a result (JSON drops an
+// undefined field), so records from before it keep their shape.
 function mapEstimates(
   estimates: readonly ValveEstimate[] | null,
 ): { distanceFromClosed: number | null; fraction: number | null;
-  fingerDrop: number | null }[] | null {
+  fingerDrop: number | null; fingerTip?: boolean;
+  fingerTipMatched?: boolean;
+  orthogonalReference?: { startX: number; startY: number;
+    endX: number; endY: number };
+  fingerTipPoint?: { x: number; y: number };
+  pressedProbability?: number }[] | null {
   return estimates ? estimates.map(estimate => ({
     distanceFromClosed: estimate.distanceFromClosed,
     fraction: estimate.fraction,
     fingerDrop: estimate.fingerDrop,
+    fingerTip: estimate.fingerTip,
+    fingerTipPoint: estimate.fingerTipPoint,
+    fingerTipMatched: estimate.fingerTipMatched,
+    orthogonalReference: estimate.orthogonalReference,
+    pressedProbability: estimate.pressedProbability === undefined
+      ? undefined : Math.round(estimate.pressedProbability * 1000) / 1000,
   })) : null;
 }
 
@@ -154,11 +164,7 @@ export class ValveDatasetRecorder {
             frequency: reading ? reading.frequency : null,
             cents: reading ? reading.cents : null,
             clarity: reading ? reading.clarity : null,
-            pipeX: window.pipeX,
-            pipeY: window.pipeY,
             earSpanPx: window.earSpanPx,
-            seatOffsetX: window.seatOffsetX,
-            seatOffsetY: window.seatOffsetY,
             estimates: mapEstimates(estimates),
             window: this.encodeWindow(context, window),
           });
@@ -184,11 +190,7 @@ export class ValveDatasetRecorder {
             frequency: frame.frequency,
             cents: frame.cents,
             clarity: frame.clarity,
-            pipeX: frame.pipeX,
-            pipeY: frame.pipeY,
             earSpanPx: frame.earSpanPx,
-            seatOffsetX: frame.seatOffsetX,
-            seatOffsetY: frame.seatOffsetY,
             estimates: frame.estimates,
             window: frame.window,
           }));
@@ -207,11 +209,7 @@ export class ValveDatasetRecorder {
       clarity: reading.clarity,
       stableMs: Math.round(timeMs - this.noteSinceMs),
       fingering,
-      pipeX: window.pipeX,
-      pipeY: window.pipeY,
       earSpanPx: window.earSpanPx,
-      seatOffsetX: window.seatOffsetX,
-      seatOffsetY: window.seatOffsetY,
       estimates: mapEstimates(estimates),
       window: this.encodeWindow(context, window),
     }));

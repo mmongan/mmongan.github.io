@@ -154,6 +154,7 @@ aim = scan(brightPipe, mouth, prior.x, prior.y, 0.2);
 assert.ok(aimNear(aim, trueDir, 0.3),
   'The dominant-line vote and trace land the aim on the moving bright ' +
   'pipe through the lips');
+assert.equal(aim.coasted, false, 'A current pipe fit can anchor valve measurements');
 aim = scan(brightPipe, mouth, prior.x, prior.y, 0.2);
 assert.ok(aimNear(aim, trueDir, 0.3),
   'A steady pipe keeps a steady aim across frames');
@@ -218,6 +219,7 @@ aim = scan(brightPipe, mouth, prior.x, prior.y, 0.2);
 aim = scan(flat, mouth, prior.x, prior.y, 0.2);
 assert.ok(aimNear(aim, trueDir, 0.3),
   'A missed frame coasts the held aim instead of standing down');
+assert.equal(aim.coasted, true, 'A held aim is not a new sighting of the horn');
 for (let i = 0; i < get('SCAN_MISS_FRAMES'); i += 1) {
   aim = scan(flat, mouth, prior.x, prior.y, 0.2);
 }

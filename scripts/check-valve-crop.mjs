@@ -38,6 +38,20 @@ const context2d = {
   drawImage: (...args) => calls.push(['drawImage', ...args]),
   clearRect: (...args) => calls.push(['clearRect', ...args]),
   fillRect: (...args) => calls.push(['fillRect', ...args]),
+  fillText: (...args) => calls.push(['fillText', ...args]),
+  beginPath: () => calls.push(['beginPath']),
+  moveTo: (...args) => calls.push(['moveTo', ...args]),
+  lineTo: (...args) => calls.push(['lineTo', ...args]),
+  arc: (...args) => calls.push(['arc', ...args]),
+  fill: () => calls.push(['fill', context2d.fillStyle]),
+  save: () => calls.push(['save']),
+  restore: () => calls.push(['restore']),
+  strokeRect: (...args) => calls.push(['strokeRect', ...args]),
+  fillRect: (...args) => calls.push(['fillRect', ...args]),
+  getImageData: (x, y, width, height) => ({
+    data: new Uint8ClampedArray(width * height * 4).fill(180),
+  }),
+  stroke() { calls.push(['stroke', this.strokeStyle, this.lineWidth]); },
 };
 const classes = new Set();
 const canvas = {
@@ -61,21 +75,22 @@ for (const module of [
 const get = name => vm.runInContext(name, context);
 vm.runInContext('globalThis.crop = new ValveCrop(canvasValue, videoValue)',
   context);
-const update = (face, arms = [], aspect = 1, aim = null, reader = null) => {
+const update = (
+  face, arms = [], aspect = 1, aim = null, reader = null, pipe = null,
+) => {
   context.faceValue = face;
   context.armsValue = arms;
   context.aimValue = aim;
   context.readerValue = reader;
+  context.pipeValue = pipe;
   vm.runInContext(
-    `crop.update(faceValue, armsValue, ${aspect}, aimValue, readerValue)`,
-    context);
+    `crop.update(faceValue, armsValue, ${aspect}, aimValue, readerValue, pipeValue)`, context);
 };
 const clearCrop = () => vm.runInContext('crop.clear()', context);
 
 assert.equal(canvas.width, get('VALVE_CROP_PIXELS'));
 assert.equal(canvas.height, get('VALVE_CROP_PIXELS'));
 assert.ok(!classes.has('live'), 'The inset starts hidden');
-
 // A face with its mouth at scene (0, 0.3) and a 0.2-wide ear span (at
 // aspect 1) — the same fixture shape the face-normal check uses. The
 // nose is turned to full profile (0.035 = the nose protrusion on the
@@ -442,21 +457,21 @@ assert.ok(near(draw[2], 240 - 96),
 
 // THE VALVE READER measures inside the same captured window: the crop
 // hands it exactly the drawn source square, the facing direction, and
-// the ear ruler — and each measured valve draws a GAUGE bar riding
-// its own lane at the inset's bottom, inside the mirror transform, its
-// height the reading (a 1-pixel tick marks a fully pressed valve); an
-// unmeasured (null) valve draws nothing. From mouth x 264, aim (1, 0)
-// puts the seat at x 96, the raised and clamped window at (0, 0) — valve 1
-// (nearest the mouth, one spacing back along the pipe, 15.36 px toward
-// +x in video pixels) gauges at inset x 92.8, valve 2 on the seat at 80
-// (scaled by 160/192).
+// the ear ruler. Estimates stay available to consumers but are not
+// drawn over the inset. From mouth x 264, aim (1, 0) puts the seat at
+// x 96, with the raised and clamped window at (0, 0).
 clearCrop();
 const scans = [];
 const reader = {
   scan: (...args) => {
     scans.push(args);
     return [
-      { distanceFromClosed: 0.11, fraction: 1 },
+      { distanceFromClosed: 0.11, fraction: 1,
+        measurement: { topX: 64, topY: 40, bottomX: 48, bottomY: 40 },
+        fingerTipPoint: { x: 64, y: 40 },
+        orthogonalReference: {
+          startX: 40, startY: 56, endX: 88, endY: 56,
+        } },
       { distanceFromClosed: 0, fraction: 0 },
       { distanceFromClosed: null, fraction: null },
     ];
@@ -465,42 +480,88 @@ const reader = {
 const readerFace = face();
 for (const point of readerFace.keypoints) point.x -= 0.05;
 readerFace.mouth = readerFace.keypoints[get('FACE_MOUTH')];
-update(readerFace, [], 1, { x: 0, y: 0, dirX: 1, dirY: 0 }, reader);
+const pipe = { anchor: { ...readerFace.mouth, y: readerFace.mouth.y - 0.05 },
+  dirX: 1, dirY: 0, coasted: false };
+update(readerFace, [], 1, { x: 0, y: 0, dirX: 1, dirY: 0 }, reader, pipe);
 assert.equal(scans.length, 1, 'The reader scans once per update');
 const scanArgs = scans[0];
+// The stems sit VALVE_STEM_REACH_EAR_SPANS (1.12 x 0.2 = 0.224, 107.52
+// px) out along the pipe from its contact: video x 264 - 107.52 =
+// 156.48, 0.63 ear spans right of the window centre at x 96.
 assert.ok(scanArgs[0] === video &&
   near(scanArgs[1], 0) && near(scanArgs[2], 0) &&
   near(scanArgs[3], 192) && near(scanArgs[4], 1) &&
   near(scanArgs[5], 0) && near(scanArgs[6], 0.2) &&
-  near(scanArgs[7], 0) && near(scanArgs[8], 0),
-  'The reader is handed exactly the captured window, the facing ' +
-  'direction, ear ruler, and actual seat position after frame clamping');
+  scanArgs[9] === false,
+  'The reader is handed exactly the captured window, direction, ear ruler, ' +
+  'and face/block seat, while lead-pipe location is not used');
 const estimates = vm.runInContext('crop.valveEstimates', context);
 assert.ok(estimates && estimates.length === 3 && estimates[0].fraction === 1 &&
   estimates[1].fraction === 0 && estimates[2].fraction === null,
   'The estimates are exposed to consumers');
-const gauges = calls.filter(call => call[0] === 'fillRect');
-assert.equal(gauges.length, 2, 'Only measured valves draw gauges');
-assert.ok(near(gauges[0][1], 91.3) && near(gauges[0][2], 125) &&
-  near(gauges[0][3], 3) && near(gauges[0][4], 29),
-  'Valve 1 gauges full travel on its own lane');
-assert.ok(near(gauges[1][1], 78.5) && near(gauges[1][2], 153) &&
-  near(gauges[1][3], 3) && near(gauges[1][4], 1),
-  'Valve 2 gauges a pressed valve as the 1-pixel tick');
-const gaugeIndex = calls.indexOf(gauges[1]);
-const drawBefore = calls.lastIndexOf(lastDraw());
-assert.ok(drawBefore >= 0 && calls.indexOf(gauges[0]) > drawBefore &&
-  calls[gaugeIndex + 1] && calls[gaugeIndex + 1][0] === 'setTransform' &&
-  calls[gaugeIndex + 1][1] === 1,
-  'The gauges draw over the crop inside the mirror transform');
-assert.equal(context2d.fillStyle, 'rgba(255, 80, 255, 0.9)',
-  'The gauges draw in the magenta of the instrument line');
-// Without a reader nothing is measured and no gauges draw.
-const gaugeCount = calls.filter(call => call[0] === 'fillRect').length;
+const measurementCalls = calls.slice(calls.findLastIndex(call =>
+  call[0] === 'drawImage') + 1);
+const markerMoves = measurementCalls.filter(call => call[0] === 'moveTo');
+assert.ok(markerMoves.some(call => call[1] === 110 && call[2] === 70),
+  'The bell reference remains drawn');
+assert.ok(markerMoves.some(call => call[1] === 80 && call[2] === 50),
+  'A valve stem remains drawn');
+const markerLines = measurementCalls.filter(call => call[0] === 'lineTo');
+assert.ok(markerLines.length >= 2,
+  'The bell and stem evidence remain drawn');
+calls.length = 0;
+context.contextValue = context2d;
+vm.runInContext(`crop.leftGripReadY = 72;
+  crop.leftGripClearanceReadPx = 12;
+  crop.skinSampleRead = { x: 64, y: 52, side: 9 };
+  crop.drawValveMeasurements(contextValue)`, context);
+const fingertipArcs = calls.filter(call => call[0] === 'arc');
+assert.ok(fingertipArcs.length >= 4,
+  'Bell and fingertip evidence are drawn as distinct amber markers');
+assert.ok(fingertipArcs.some(call => call[3] === 7.5) &&
+  fingertipArcs.some(call => call[3] === 5) &&
+  fingertipArcs.some(call => call[3] === 5.5) &&
+  fingertipArcs.some(call => call[3] === 3.5),
+  'The bell has an outer/inner ring and fingertips have their own rings');
+assert.equal(calls.filter(call => call[0] === 'strokeRect').length, 2,
+  'The left-hand skin sample is shown as a bordered square');
+const overlaysBefore = calls.filter(call => call[0] === 'fillRect').length;
+assert.ok(fingertipArcs.some(call => call[3] === 3.5) &&
+  52 * 192 / 128 < 72 * 192 / 128 -
+    12 * 192 / 128 + 1e-9,
+  'Fingertip evidence is shown above the left-hand valve-block grip');
+const strokes = measurementCalls.filter(call => call[0] === 'stroke');
+assert.ok(strokes.length >= 4,
+  'The orthogonal tube line and stem paths each have visible drawing passes');
+assert.ok(strokes.some(call => call[1] === '#ffb000') &&
+  strokes.some(call => call[1] === '#00ffff'),
+  'Contrasting amber bell and cyan stem lines remain visible');
+const overlay = calls.filter(call => call[0] === 'fillRect')
+  .slice(overlaysBefore);
+assert.equal(overlay.length, 0, 'No confidence bars are drawn over the crop');
+assert.equal(calls.filter(call => call[0] === 'fillText').length, 0,
+  'No confidence label is drawn over the crop');
+const cyanBeforeMiss = calls.filter(call =>
+  call[0] === 'stroke' && call[1] === '#00ffff').length;
+update(readerFace, [], 1, { x: 0, y: 0, dirX: 1, dirY: 0 },
+  { scan: () => [{ distanceFromClosed: 0, fraction: 0 }] });
+assert.equal(calls.filter(call =>
+  call[0] === 'stroke' && call[1] === '#00ffff').length, cyanBeforeMiss,
+  'A fresh camera frame replaces the highlight when only a pressed-state inference remains');
 update(face(), [], 1, { x: 0, y: 0, dirX: 1, dirY: 0 });
 assert.ok(vm.runInContext('crop.valveEstimates', context) === null &&
-  calls.filter(call => call[0] === 'fillRect').length === gaugeCount,
-  'Without a reader there are no estimates and no gauges');
+  calls.filter(call =>
+    call[0] === 'stroke' && call[1] === '#00ffff').length === cyanBeforeMiss,
+  'Without a reader there are no estimates or crop overlays');
+
+clearCrop();
+update(face(), [], 1, { x: 0, y: 0, dirX: 1, dirY: 0 }, reader);
+assert.ok(near(scans.at(-1)[7], -0.25),
+  'When the crop hits the left frame edge, the reader sees the seat left of centre');
+assert.equal(scans.at(-1)[9], false, 'The pose line alone never locates the stems');
+update(face(), [], 1, aimDown, reader, { ...pipe, dirX: 0, dirY: -1, coasted: true });
+assert.equal(scans.at(-1)[9], false,
+  'A lead-pipe coast never locates or gates the stems');
 
 // Hiding: no head ruler, a dimensionless video — and neither
 // forgets the direction or the bias: the crop returns, in place, as
@@ -534,6 +595,18 @@ draw = lastDraw();
 assert.ok(classes.has('live') &&
   near(draw[2], seatLeft(0)) && near(draw[3], seatTop(-1)),
   'After clear() the forgotten bias no longer turns the frame');
+clearCrop();
+const palm = { x: 0.2, y: -0.1, z: 0 };
+const palmArm = arm(palm, {
+  valveGrip: { x: 0.4, y: 0.2, weight: 0.9 },
+});
+update(readerFace, [palmArm], 1, { x: 0, y: 0, dirX: 1, dirY: 0 },
+  reader, pipe);
+const palmWitness = scans.at(-1)[10];
+assert.ok(palmWitness &&
+  near(palmWitness.left.x, 0.3) &&
+  near(palmWitness.left.y, 0.6),
+  'The skin patch uses the left palm centre, not the index/pinky grip midpoint');
 
 console.log('Valve-crop checks passed: the inset crops the live frame in a ' +
   'square HOLDING THE VALVES — the seat at a FIXED DISTANCE from the ' +
@@ -547,12 +620,14 @@ console.log('Valve-crop checks passed: the inset crops the live frame in a ' +
   'alone; gated hands teach nothing); NO ARM IS EVER FOLLOWED — the ' +
   'hands can only turn the frame about the mouth, never drag it along ' +
   'the pipe; THE FINGERS ARE CAPTURED AT ANY ANGLE: the square sits ' +
-  '0.25 ear spans above the seat, whose actual offset is passed to the ' +
-  'reader — moving with the horn to keep all three valves in view, ' +
-  'clamped and capped to the frame; ' +
-  'the optional valve reader measures inside exactly the captured ' +
-  'window and each measured valve draws its gauge bar on its own ' +
-  'lane inside the mirror; ' +
+  '0.25 ear spans above the seat, moving with the horn to keep all ' +
+  'three valves in view, clamped and capped to the frame; ' +
+  'THE STEMS ARE A FIXED DISTANCE FROM THE MOUTHPIECE: with a located ' +
+  'lead pipe (fresh or coasting) the reader looks a fixed stem reach ' +
+  'along it from the mouthpiece contact, and without one reads ' +
+  'nothing; the reader measures inside the captured window, ' +
+  'retains numeric estimates for consumers, and draws cyan lines only ' +
+  'over detected stems; ' +
   'mirrored like the preview with the transform restored; hidden ' +
   'without a face, an ear ruler, video dimensions, or any direction ' +
   'ever seen — a hidden frame forgets nothing; and clear() hides it ' +
