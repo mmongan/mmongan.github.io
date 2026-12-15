@@ -419,6 +419,9 @@ export function findBellTubeReference(
       }
     }
   }
+  if (best && best.rank >= earSpanPx * 80) {
+    return best;
+  }
   // The left palm wraps the valve block, so its position is the primary
   // block/pipe reference. Seek candidate bell-tube lines only above it.
   const screenUpX = 0;
@@ -668,7 +671,9 @@ export class ValveReader {
     const seatY = (orthogonalReference.startY + orthogonalReference.endY) / 2;
     let stemAxisX = -dY;
     let stemAxisY = dX;
-    if (stemAxisY > 0) {
+    const palmDeltaX = bellReferencePoint.x - seatX;
+    const palmDeltaY = bellReferencePoint.y - seatY;
+    if (stemAxisX * palmDeltaX + stemAxisY * palmDeltaY < 0) {
       stemAxisX = -stemAxisX;
       stemAxisY = -stemAxisY;
     }
