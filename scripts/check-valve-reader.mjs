@@ -150,6 +150,7 @@ assert.ok(allNull(read(empty)), 'A bare window reads null on every valve');
 // AT REST the exposed stem IS the reading, measured absolutely on the
 // first frame, each line on its own stem.
 let estimates = read(frame([REST, REST, REST]));
+console.log(estimates.map(e => e.distanceFromClosed), estimates[0].orthogonalReference);
 estimates.forEach((estimate, i) => {
   assert.ok(near(estimate.distanceFromClosed, RESTING) &&
     near(estimate.fraction, RESTING / 0.11) && estimate.fingerDrop === 0,
