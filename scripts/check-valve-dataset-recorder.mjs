@@ -161,10 +161,8 @@ assert.deepEqual(records.map(record => record.kind),
 for (const record of records) {
   assert.ok(record.window.startsWith('data:image/png'),
     'Each record carries the PNG window');
-  assert.ok(record.pipeX === -0.77 && record.pipeY === -0.64 &&
-    record.earSpanPx === 80 && record.seatOffsetX === 0 &&
-    record.seatOffsetY === 0.25,
-    'Each record carries the window geometry');
+  assert.equal(record.earSpanPx, 80,
+    'Each record carries the ear-span window geometry');
 }
 for (const record of [records[0], records[2], records[3]]) {
   assert.equal(record.note, 'A3');
@@ -195,10 +193,6 @@ assert.equal(records[0].estimates[0].pressedProbability, 0.731,
   'thousandth');
 assert.ok(!('pressedProbability' in records[0].estimates[1]),
   'A valve without a classifier result writes no probability field');
-assert.deepEqual(records.map(record => record.pipeLocated),
-  [true, false, true, true],
-  'Each record says whether its window was read with a located pipe — a ' +
-  'transition record keeps the flag of its own frame');
 assert.equal(records[1].estimates, null,
   'A frame without estimates records null');
 

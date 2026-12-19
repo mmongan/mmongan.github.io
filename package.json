@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "check": "node scripts/check-body-pose.mjs && node scripts/check-arm-skeleton.mjs && node scripts/check-arm-visualization.mjs && node scripts/check-face-visualization.mjs && node scripts/check-face-normal-line.mjs && node scripts/check-lead-pipe-scanner.mjs && node scripts/check-motion-gate.mjs && node scripts/check-pose-overlay.mjs && node scripts/check-valve-crop.mjs && node scripts/check-valve-reader.mjs && node scripts/check-valve-classifier.mjs && node scripts/check-pitch-detector.mjs && node scripts/check-valve-dataset-recorder.mjs && node scripts/check-training-guide.mjs && node scripts/check-video-recorder.mjs",
+    "check": "node scripts/check-body-pose.mjs && node scripts/check-arm-skeleton.mjs && node scripts/check-arm-visualization.mjs && node scripts/check-face-visualization.mjs && node scripts/check-face-normal-line.mjs && node scripts/check-motion-gate.mjs && node scripts/check-pose-overlay.mjs && node scripts/check-facing-direction.mjs && node scripts/check-tube-follower.mjs && node scripts/check-valve-crop.mjs && node scripts/check-valve-reader.mjs && node scripts/check-pitch-detector.mjs && node scripts/check-valve-dataset-recorder.mjs && node scripts/check-training-guide.mjs && node scripts/check-video-recorder.mjs",
     "sync-assets": "node scripts/sync-mediapipe-assets.mjs"
   },
   "dependencies": {

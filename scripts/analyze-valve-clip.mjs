@@ -112,12 +112,7 @@ decoder.on('error', error => {
 const format = estimate => (estimate.fraction === null ? '  -  '
   : `${estimate.fraction.toFixed(2)} (${estimate.distanceFromClosed
     .toFixed(3)} es${estimate.fingerDrop === null ? ''
-    : `, drop ${estimate.fingerDrop.toFixed(3)}`}${estimate.orthogonalReference
-      ? `, tube ${estimate.orthogonalReference.startX.toFixed(1)},` +
-        `${estimate.orthogonalReference.startY.toFixed(1)}→` +
-        `${estimate.orthogonalReference.endX.toFixed(1)},` +
-        `${estimate.orthogonalReference.endY.toFixed(1)}`
-      : ', tube -'})`);
+    : `, drop ${estimate.fingerDrop.toFixed(3)}`})`);
 let pending = Buffer.alloc(0);
 let frameIndex = 0;
 const seen = [0, 0, 0];

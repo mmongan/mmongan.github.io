@@ -125,6 +125,8 @@ interface ValveGrip {
   x: number;
   y: number;
   weight: number;
+  index?: ScenePoint;
+  pinky?: ScenePoint;
 }
 
 export function observedValveGrip(
@@ -142,8 +144,19 @@ export function observedValveGrip(
     y += point.y * confidence;
     weight += confidence;
   }
+  let indexPoint: ScenePoint | undefined;
+  let pinkyPoint: ScenePoint | undefined;
+  if (index && (index.visibility ?? 1) >= VALVE_HAND_MIN_CONFIDENCE) {
+    indexPoint = toScenePoint(index);
+  }
+  if (pinky && (pinky.visibility ?? 1) >= VALVE_HAND_MIN_CONFIDENCE) {
+    pinkyPoint = toScenePoint(pinky);
+  }
   // One visible edge is evidence, but carries less weight than a pair.
-  return weight > 0 ? { x: x / weight, y: y / weight, weight: weight / 2 } : undefined;
+  return weight > 0
+    ? { x: x / weight, y: y / weight, weight: weight / 2,
+        index: indexPoint, pinky: pinkyPoint }
+    : undefined;
 }
 
 export function valveHeadSpan(face: FacePose, aspect: number): number {
@@ -176,33 +189,69 @@ export function valveCandidates(
   });
 }
 
-// THE FACE-PLANE NORMAL — where the face points: estimated from the NOSE
-// TIP'S DISPLACEMENT off its in-plane seat. The tip protrudes out of the
-// face plane, so under orthographic projection its image displacement from
-// the seat (the point on the face plane beneath it: below the eye midpoint
-// along the eye line's perpendicular, signed toward the nose — the same
-// orientation trick as faceFrame) IS the projected normal: zero on a
-// frontal face (pointing straight at the camera), swinging exactly with
-// any turn or pitch of the head. Both ratios are adult anthropometry in
-// EYE (interpupillary) spans; per-face variation only tilts the estimate a
-// little. Works on the eyes and nose alone — the features the pose-model
-// stand-in keeps delivering — in ASPECT-CORRECTED scene axes (the same
-// axes world directions use), returned as a UNIT direction whose z is
-// NEGATIVE toward the camera, PITCHED DOWN toward face-down by the fixed
-// angle below and NEVER POINTING UP (clamped to at least that angle below
-// the horizontal). Null on a degenerate eye span or a nose on the eye
-// line (the frame cannot be oriented).
-export const NOSE_SEAT_DROP_EYE_SPANS = 0.7;
-export const NOSE_PROTRUSION_EYE_SPANS = 0.35;
-// The delivered normal is rotated toward FACE-DOWN by this fixed pitch:
-// a horn hangs WELL below the face-plane normal — the lead pipe leaves
-// the embouchure pointing markedly down — so the default aim sits 15
-// degrees lower than the raw normal, close enough to a real pipe that
-// the lead-pipe scan's fan reaches it. Head-relative (toward the chin,
-// not screen-down), so the pitch rides every turn and tilt of the head.
-// The same angle is also the screen-relative CEILING the delivered
-// normal is clamped under: it never points up, always at least this far
-// below the horizontal.
+// THE FACING DIRECTION — where the face points: recovered from the RIGID
+// HEAD GEOMETRY of five pose landmarks (two ears, two eyes, the nose
+// tip), none of which a horn covers and none of which a profile loses
+// (the pose model fits the whole head, so the far side of a side view
+// still lands on it). The skull is symmetric about its midline plane, so
+// the EYE PAIR runs parallel to the EAR AXIS — averaging the two
+// per-model-unit pairs halves landmark jitter (the ears, often under
+// hair, are the pose model's shakiest face points) without bending the
+// axis — and the NOSE TIP and the EYE MIDPOINT both stand on the
+// perpendicular plane through the ear midpoint: the nose FORWARD of the
+// ear axis and BELOW it (on a level head the tip hangs well under the
+// tragion line — reading that anatomical drop as head pitch was the old
+// design's constant downward bias), the eye midpoint forward on the
+// level. Under the orthographic view the fused lateral axis and the
+// fused forward probe (each per MODEL unit) are two columns of ONE
+// SCALED ROTATION, and the classic weak-perspective pose recovery
+// returns the head's true image scale exactly: s² = (u + v +
+// √((u − v)² + 4w²)) / 2 (u, v the squared column lengths, w their dot
+// product — the larger root of (s² − u)(s² − v) = w², so s² ≥ max(u, v)
+// and the foreshortening never overshoots unit). The recovered probe
+// axis hangs a KNOWN fixed angle below the true facing (half the nose
+// probe's droop — the eye probe runs level and the fused probe bisects),
+// so the delivered facing is the probe rotated about the recovered ear
+// axis by the deliberate downward pitch LESS that droop. EXACT under any
+// yaw, pitch, and ROLL — no screen axis or eye line is assumed, and a
+// full profile keeps its facing — then held under the NEVER-UP CEILING
+// (see NORMAL_PITCH_DOWN_RADIANS). Null only on a missing landmark or a
+// face collapsed to a point.
+//
+// THE RIGID HEAD TEMPLATE on the ear ruler (adult means: bitragion
+// breadth about 14.5 cm): the nose tip stands about 8 cm toward the face
+// and about 3.6 cm BELOW the ear axis (tragion-to-pronasale is about
+// 11.5 cm, half the ear span of it lateral); the eye centres sit about
+// 6.3 cm apart, about 6.5 cm forward of the ear axis on its level. Only
+// the foreshortening and the fixed pitch correction lean on these — the
+// projected facing's direction comes straight from the measured image
+// offsets.
+export const NOSE_FORWARD_EAR_SPANS = 0.55;
+export const NOSE_DROP_EAR_SPANS = 0.25;
+export const EYE_SPAN_EAR_SPANS = 0.43;
+export const EYE_FORWARD_EAR_SPANS = 0.45;
+// Derived: the nose probe's reach, and the FUSED probe's droop below the
+// true facing — the mean of the unit nose and eye probes is their
+// bisector (half the nose probe's droop) at the cosine of the half-angle.
+const NOSE_REACH_EAR_SPANS =
+  Math.hypot(NOSE_FORWARD_EAR_SPANS, NOSE_DROP_EAR_SPANS);
+const PROBE_DROOP_RADIANS =
+  Math.atan2(NOSE_DROP_EAR_SPANS, NOSE_FORWARD_EAR_SPANS) / 2;
+const PROBE_SCALE = Math.cos(PROBE_DROOP_RADIANS);
+// The delivered facing is pitched toward the CHIN by this fixed angle
+// below the TRUE (level) facing: a horn leaves the embouchure pointing
+// markedly down, so the default aim sits 15 degrees below level, close
+// enough to a real lead pipe that the tube follower's fan reaches it.
+// Head-relative (about the recovered ear axis, toward the chin — not
+// screen-down), so the pitch rides every turn, tilt, and roll of the
+// head. It never limits azimuth: the facing follows the nose around the
+// full circle, this is only the head-relative pitch component. The same
+// angle is also the NEVER-UP CEILING: the delivered facing is clamped
+// under a screen-relative ceiling this far below the horizontal, keeping
+// its horizontal pointing and unit length — a playing face always points
+// a little down, but a webcam above the face (or the pose model's rough
+// landmarks) reads a neutral head as tilted up, and an above-level facing
+// flips the drawn line and aims the valve window at the ceiling.
 export const NORMAL_PITCH_DOWN_RADIANS = (15 * Math.PI) / 180;
 
 // The shared eye-and-nose measurement under faceNormal and lipColumnDown:
@@ -252,60 +301,131 @@ export function lipColumnDown(
   return frame ? { x: frame.downX, y: frame.downY } : null;
 }
 
-export function faceNormal(face: FacePose, aspect: number): ScenePoint | null {
-  const frame = eyeNoseFrame(face, aspect);
-  if (!frame) return null;
-  const offX = frame.noseX - frame.downX * NOSE_SEAT_DROP_EYE_SPANS * frame.span;
-  const offY = frame.noseY - frame.downY * NOSE_SEAT_DROP_EYE_SPANS * frame.span;
-  const planar = Math.hypot(offX, offY);
-  const sine = Math.min(1, planar / (NOSE_PROTRUSION_EYE_SPANS * frame.span));
-  let x = 0;
-  let y = 0;
-  let z = -1;
-  if (sine > 0) {
-    x = (offX / planar) * sine;
-    y = (offY / planar) * sine;
-    z = -Math.sqrt(1 - sine * sine);
-  }
-  // THE DOWNWARD PITCH: rotate the unit normal toward face-down (the
-  // frame's planar unit, in the same axes) by the fixed angle — face-down's
-  // component perpendicular to the normal spans the rotation plane. A
-  // normal already ON face-down (a fully pitched head at the planar clamp)
-  // has no such plane and passes through unrotated.
-  const dot = x * frame.downX + y * frame.downY;
-  const perpX = frame.downX - x * dot;
-  const perpY = frame.downY - y * dot;
-  const perpZ = -z * dot;
-  const perp = Math.hypot(perpX, perpY, perpZ);
-  const cos = Math.cos(NORMAL_PITCH_DOWN_RADIANS);
-  const sin = Math.sin(NORMAL_PITCH_DOWN_RADIANS);
-  if (perp > 1e-9) {
-    const pitchedX = x * cos + (perpX / perp) * sin;
-    const pitchedY = y * cos + (perpY / perp) * sin;
-    const pitchedZ = z * cos + (perpZ / perp) * sin;
-    x = pitchedX;
-    y = pitchedY;
-    z = pitchedZ;
-  }
-  // THE NORMAL NEVER POINTS UP: the face of a player always points a
-  // LITTLE DOWN — an instrument hangs below the face, and the pose model's
-  // rough nose point can read a neutral face as tilted up — so the
-  // delivered direction is clamped to a CEILING of the fixed pitch BELOW
-  // THE HORIZONTAL (screen-relative, scene y up): a direction above it
-  // keeps its horizontal pointing and is lowered onto the ceiling,
-  // staying unit length (cos is exactly the clamped level magnitude,
-  // sqrt(1 − sin²)).
-  const ceiling = -sin;
-  if (y > ceiling) {
+// The arm intersection is the crossing of the two extended forearm lines
+// (elbow -> palm). It is computed from ArmPose scene points, never from
+// instrument pixels or the mouth. If the arms are parallel or both lines
+// have no usable crossing, the face normal keeps its own plane estimate.
+export function armIntersectionPoint(
+  arms: readonly ArmPose[],
+): ScenePoint | null {
+  const left = arms.find(arm => arm.side === 'left');
+  const right = arms.find(arm => arm.side === 'right');
+  if (!left || !right || left.coasted || right.coasted) return null;
+  const ax = left.palm.x - left.elbow.x;
+  const ay = left.palm.y - left.elbow.y;
+  const bx = right.palm.x - right.elbow.x;
+  const by = right.palm.y - right.elbow.y;
+  const denominator = ax * by - ay * bx;
+  if (!(Math.abs(denominator) > 0.02)) return null;
+  const cx = right.elbow.x - left.elbow.x;
+  const cy = right.elbow.y - left.elbow.y;
+  const t = (cx * by - cy * bx) / denominator;
+  const u = (cx * ay - cy * ax) / denominator;
+  if (!Number.isFinite(t) || !Number.isFinite(u)) return null;
+  const leftX = left.elbow.x + ax * t;
+  const leftY = left.elbow.y + ay * t;
+  const rightX = right.elbow.x + bx * u;
+  const rightY = right.elbow.y + by * u;
+  const x = (leftX + rightX) / 2;
+  const y = (leftY + rightY) / 2;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y, z: (left.elbow.z + left.palm.z +
+    right.elbow.z + right.palm.z) / 4 };
+}
+
+export function faceNormal(
+  face: FacePose,
+  aspect: number,
+): ScenePoint | null {
+  const rightEar = face.keypoints[FACE_RIGHT_EAR];
+  const leftEar = face.keypoints[FACE_LEFT_EAR];
+  const rightEye = face.keypoints[FACE_RIGHT_EYE];
+  const leftEye = face.keypoints[FACE_LEFT_EYE];
+  const nose = face.keypoints[FACE_NOSE];
+  if (!rightEar || !leftEar || !rightEye || !leftEye || !nose) return null;
+  // THE LATERAL AXIS, per model unit (one ear span): the ear pair
+  // corroborated by the eye pair over the model eye span — the skull
+  // holds them parallel, so the average halves landmark jitter without
+  // bending the axis. Swapping the subject's sides (both pairs together)
+  // flips m1 and w together, and everything below uses them an even
+  // number of times.
+  const m1x = ((leftEar.x - rightEar.x) +
+    (leftEye.x - rightEye.x) / EYE_SPAN_EAR_SPANS) * aspect / 2;
+  const m1y = ((leftEar.y - rightEar.y) +
+    (leftEye.y - rightEye.y) / EYE_SPAN_EAR_SPANS) / 2;
+  // THE FORWARD PROBE, per model unit: the nose tip and the eye midpoint
+  // each stand a known reach off the ear midpoint in the head's midline
+  // plane, so the mean of their per-unit offsets is the image of the
+  // fused unit probe (their bisector), PROBE_SCALE long.
+  const earMidX = (leftEar.x + rightEar.x) / 2;
+  const earMidY = (leftEar.y + rightEar.y) / 2;
+  const eyeMidX = (leftEye.x + rightEye.x) / 2;
+  const eyeMidY = (leftEye.y + rightEye.y) / 2;
+  const m2x = ((nose.x - earMidX) / NOSE_REACH_EAR_SPANS +
+    (eyeMidX - earMidX) / EYE_FORWARD_EAR_SPANS) * aspect /
+    (2 * PROBE_SCALE);
+  const m2y = ((nose.y - earMidY) / NOSE_REACH_EAR_SPANS +
+    (eyeMidY - earMidY) / EYE_FORWARD_EAR_SPANS) /
+    (2 * PROBE_SCALE);
+  const u = m1x * m1x + m1y * m1y;
+  const v = m2x * m2x + m2y * m2y;
+  const w = m1x * m2x + m1y * m2y;
+  // The weak-perspective scale: the larger root of (s² − u)(s² − v) =
+  // w², so s² ≥ max(u, v) and the planar facing below never exceeds unit
+  // length.
+  const s2 = (u + v + Math.hypot(u - v, 2 * w)) / 2;
+  if (!(s2 > 1e-12)) return null;
+  const s = Math.sqrt(s2);
+  // THE PROBE AXIS IS THE FUSED OFFSET AT THE RECOVERED SCALE; its z
+  // closes the unit vector toward the camera (a tracked face points
+  // at it).
+  const fx = m2x / s;
+  const fy = m2y / s;
+  const fz = -Math.sqrt(Math.max(0, 1 - (fx * fx + fy * fy)));
+  // The ear axis in 3D: its depth magnitude closes the first column, and
+  // its sign comes from the rotation identity ez·fz = −w/s² (fz is never
+  // positive). The recovered axes are exactly orthogonal — their dot is
+  // w/s² + ez·fz = 0 — so their cross is the unit head-down/up axis:
+  // orient it to project DOWNWARD on screen (a player's head is never
+  // inverted) and pitch the facing toward the chin about the ear axis.
+  const ex = m1x / s;
+  const ey = m1y / s;
+  const ez = (w >= 0 ? 1 : -1) * Math.sqrt(Math.max(0, 1 - u / s2));
+  let dx = ey * fz - ez * fy;
+  let dy = ez * fx - ex * fz;
+  let dz = ex * fy - ey * fx;
+  const dNorm = Math.hypot(dx, dy, dz);
+  if (!(dNorm > 1e-9)) return { x: fx, y: fy, z: fz };
+  const flip = dy > 0 ? -1 : 1;
+  dx = (dx / dNorm) * flip;
+  dy = (dy / dNorm) * flip;
+  dz = (dz / dNorm) * flip;
+  // The recovered probe hangs PROBE_DROOP below the true facing, so
+  // rotating it toward the chin by the deliberate pitch LESS that droop
+  // lands the delivered aim exactly NORMAL_PITCH_DOWN_RADIANS below
+  // level.
+  const net = NORMAL_PITCH_DOWN_RADIANS - PROBE_DROOP_RADIANS;
+  const cos = Math.cos(net);
+  const sin = Math.sin(net);
+  let x = fx * cos + dx * sin;
+  let y = fy * cos + dy * sin;
+  let z = fz * cos + dz * sin;
+  // NEVER POINTING UP: a head read as tilted up (a webcam above the face,
+  // landmark noise) would deliver a facing above level — clamp it under
+  // the screen-relative ceiling NORMAL_PITCH_DOWN_RADIANS below the
+  // horizontal, keeping the horizontal pointing and unit length.
+  const ceilingY = -Math.sin(NORMAL_PITCH_DOWN_RADIANS);
+  if (y > ceilingY) {
     const level = Math.hypot(x, z);
+    const reach = Math.cos(NORMAL_PITCH_DOWN_RADIANS);
     if (level > 1e-9) {
-      x = (x / level) * cos;
-      z = (z / level) * cos;
+      x = (x / level) * reach;
+      z = (z / level) * reach;
     } else {
       x = 0;
-      z = -cos;
+      z = -reach;
     }
-    y = ceiling;
+    y = ceilingY;
   }
   return { x, y, z };
 }

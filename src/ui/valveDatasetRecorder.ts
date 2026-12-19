@@ -55,20 +55,12 @@ interface PendingFrame {
 function mapEstimates(
   estimates: readonly ValveEstimate[] | null,
 ): { distanceFromClosed: number | null; fraction: number | null;
-  fingerDrop: number | null; fingerTip?: boolean;
-  fingerTipMatched?: boolean;
-  orthogonalReference?: { startX: number; startY: number;
-    endX: number; endY: number };
-  fingerTipPoint?: { x: number; y: number };
+  fingerDrop: number | null;
   pressedProbability?: number }[] | null {
   return estimates ? estimates.map(estimate => ({
     distanceFromClosed: estimate.distanceFromClosed,
     fraction: estimate.fraction,
     fingerDrop: estimate.fingerDrop,
-    fingerTip: estimate.fingerTip,
-    fingerTipPoint: estimate.fingerTipPoint,
-    fingerTipMatched: estimate.fingerTipMatched,
-    orthogonalReference: estimate.orthogonalReference,
     pressedProbability: estimate.pressedProbability === undefined
       ? undefined : Math.round(estimate.pressedProbability * 1000) / 1000,
   })) : null;

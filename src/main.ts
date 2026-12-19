@@ -16,13 +16,14 @@ import { FaceVisualization } from './body/faceVisualization';
 import { FaceNormalLine } from './body/faceNormalLine';
 import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
 import { BodyTracker } from './tracking/bodyTracker';
-import { LeadPipeScanner, type PipeAim } from './tracking/leadPipeScanner';
 import {
   PREFERRED_INPUT_PATTERN, listInputs,
 } from './tracking/mediaInputs';
 import {
   PitchDetector, levelMeterFraction,
 } from './tracking/pitchDetector';
+import { TubeFollower } from './tracking/tubeFollower';
+import type { PipeAim } from './tracking/tubeFollower';
 import { ValveReader } from './tracking/valveReader';
 import { loadValveClassifier } from './tracking/valveClassifierWorkerRunner';
 import type { ArmPose, FacePose, Side } from './tracking/bodyPose';
@@ -79,14 +80,16 @@ const rememberedArms = new Map<Side, ArmPose>();
 let latestFace: FacePose | null = null;
 const arms = new ArmVisualization(scene);
 const faceVisualization = new FaceVisualization(scene);
-// The magenta face-normal line out of the mouth: where the face points —
-// pitched down toward the chin by the fixed default, never up. No hand ever
-// steers its anchor or angle: only the lead-pipe scan (primed by that
-// geometry) slides the contact along the lip column and pivots the angle
-// onto the pipe when it finds one in the image — and the line follows
-// the pipe out to the gripping hand, which only ends it.
+// The magenta face-normal line out of the mouth: where the face points.
+// No hand ever steers its anchor or angle: only the tube follower (primed
+// by that geometry) slides the contact along the lip column and pivots
+// the angle onto the tube when it follows one in the image — and the line
+// follows the tube out to the gripping hand, which only ends it.
 const faceNormalLine = new FaceNormalLine(scene);
-const leadPipeScanner = new LeadPipeScanner();
+// THE TUBE FOLLOWER: the pixel measurement that follows the tubes from
+// the mouth to the valve stem block — the facing direction's ground
+// truth when it is locked. On-device like everything else.
+const tubeFollower = new TubeFollower();
 const poseOverlay = new PoseOverlay(poseOverlayCanvas, cameraPreview);
 // The valve crop: a landmark-located inset capturing the valve/finger
 // states around the fingers on the valves — on-device, like everything
@@ -218,8 +221,8 @@ recordToggle.addEventListener('click', () => {
 function clearTrackingState(): void {
   latestFace = null;
   rememberedArms.clear();
-  leadPipeScanner.reset();
   faceNormalLine.reset();
+  tubeFollower.reset();
   valveCrop.clear();
   valveReader.reset();
   // One gated pass redraws the cleared state (hidden visuals, empty boxes).
@@ -412,20 +415,19 @@ engine.runRenderLoop(() => {
     const rememberedPoses = [...rememberedArms.values()];
     runFrameStage('face', () => faceVisualization.update(latestFace, videoAspect()));
     // The face-normal line: the face's own pointing out of the lips — no
-    // hand ever steers its anchor or angle — its contact slid along the
-    // lip column and its angle pivoted onto the lead pipe the scanner
-    // finds in the frame, and the line RUN OUT along the pipe to the
-    // gripping hand. It returns the drawn instrument line, so the arms
-    // (drawn after it) can extend onto it.
+    // hand ever steers its anchor or angle — only the TUBE FOLLOWER moves
+    // it: it follows the tubes from the mouth to the valve stem block in
+    // the live frame, and its measured contact and angle pivot the line
+    // onto the tube (the gripping hand only ends it). It returns the
+    // drawn instrument line, so the arms (drawn after it) can extend onto
+    // it, and the followed tube feeds the valve crop's facing direction.
     let aimLine: AimLine | null = null;
     let pipeAim: PipeAim | null = null;
     runFrameStage('face-normal', () => {
-      aimLine = faceNormalLine.update(latestFace, rememberedPoses, videoAspect(),
-        (mouth, grip, dirX, dirY, downX, downY, earSpan) => {
-          pipeAim = leadPipeScanner.scan(cameraPreview, mouth, grip,
-            dirX, dirY, downX, downY, earSpan, videoAspect());
-          return pipeAim;
-        });
+      pipeAim = tubeFollower.follow(
+        cameraPreview, latestFace, rememberedPoses, videoAspect());
+      aimLine = faceNormalLine.update(
+        latestFace, rememberedPoses, videoAspect(), pipeAim);
     });
     runFrameStage('arms', () =>
       arms.update(rememberedPoses, videoAspect(), aimLine));

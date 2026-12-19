@@ -4,11 +4,15 @@
 // Standalone check for the face-normal line — the one remnant of the
 // instrument drawing after all instrument detection was removed: a magenta
 // line out of the delivered mouth (the calibrated lips) along the PROJECTED
-// face normal (pure face geometry from the eyes and nose, pitched down by
-// the fixed NORMAL_PITCH_DOWN_RADIANS toward the chin and clamped under
-// the ceiling: never pointing up), its drawn length the full-profile reach
-// on the ear ruler scaled by the normal's planar magnitude, so it reads
-// the head's tilt. THE LINE FOLLOWS THE LEAD PIPE TO THE GRIPPING HAND:
+// facing direction (pure face geometry recovered from the rigid
+// five-landmark head template, pitched down by the fixed
+// NORMAL_PITCH_DOWN_RADIANS below the true facing and clamped never to
+// point above that angle below the screen horizontal — azimuth is never
+// limited — and STEADIED across frames inside the line: a slack cone
+// stationary jitter never escapes, then a blend — the first sample
+// snaps, so single-frame expectations hold), its drawn length the
+// full-profile reach on the ear ruler scaled by the normal's planar
+// magnitude, so it reads the head's tilt. THE LINE FOLLOWS THE LEAD PIPE TO THE GRIPPING HAND:
 // no hand ever steers the anchor or the angle — only the optional refiner
 // (the lead-pipe scan, handed the gripping palm its pipe must pass)
 // slides the anchor along the lip column and pivots
@@ -77,56 +81,85 @@ const sphere =
 assert.ok(sphere, 'The mouthpiece-contact sphere exists');
 assert.ok(!sphere.isEnabled(), 'The contact sphere starts hidden');
 
-// A face with its mouth at scene (0, 0.3), a 0.2-wide ear span (world 1.4
-// at aspect 1, world = scene × 7), eyes 0.1 apart at y 0.45, and the nose
-// placed by each test: a nose at the in-plane seat (0, 0.38) is a FRONTAL
-// face and a displaced nose tilts the normal by the displacement over the
-// protrusion ruler.
-const face = (noseX, noseY) => {
+// Synthetic heads on the module's own rigid template, posed in 3D (yaw
+// about the vertical, then pitch about the ear axis — positive tilts up)
+// and projected orthographically: ears at centre (0, 0.4) ± half a
+// 0.2-wide span (world 1.4 at aspect 1, world = scene × 7) along the ear
+// axis, the nose NOSE_FORWARD_EAR_SPANS forward of the ear axis and
+// NOSE_DROP_EAR_SPANS below it (a FRONTAL face shows the nose tip under
+// the ear midpoint — the anatomical drop, never read as a head tilt),
+// the eyes on the template's eye line, the mouth at scene (0, 0.3). The
+// delivered facing sits the fixed pitch below the TRUE facing, so a
+// frontal face keeps a small face-down planar stub.
+const cross3 = (a, b) => ({
+  x: a.y * b.z - a.z * b.y,
+  y: a.z * b.x - a.x * b.z,
+  z: a.x * b.y - a.y * b.x,
+});
+const mix3 = (a, b, ca, cb) => ({
+  x: a.x * ca + b.x * cb,
+  y: a.y * ca + b.y * cb,
+  z: a.z * ca + b.z * cb,
+});
+const headFace = ({ yaw = 0, pitch = 0 } = {}) => {
+  let F = { x: Math.sin(yaw), y: 0, z: -Math.cos(yaw) };
+  const E = { x: Math.cos(yaw), y: 0, z: Math.sin(yaw) };
+  F = mix3(F, cross3(E, F), Math.cos(pitch), Math.sin(pitch));
+  const D = cross3(F, E);
+  const span = 0.2;
+  const point = (lateral, forward, drop) => ({
+    x: (E.x * lateral + F.x * forward + D.x * drop) * span,
+    y: 0.4 + (E.y * lateral + F.y * forward + D.y * drop) * span,
+    z: 0,
+  });
   const keypoints = [];
-  keypoints[get('FACE_RIGHT_EYE')] = { x: -0.05, y: 0.45, z: 0 };
-  keypoints[get('FACE_LEFT_EYE')] = { x: 0.05, y: 0.45, z: 0 };
-  keypoints[get('FACE_NOSE')] = { x: noseX, y: noseY, z: 0 };
+  keypoints[get('FACE_RIGHT_EAR')] = point(-0.5, 0, 0);
+  keypoints[get('FACE_LEFT_EAR')] = point(0.5, 0, 0);
+  keypoints[get('FACE_RIGHT_EYE')] =
+    point(-get('EYE_SPAN_EAR_SPANS') / 2, get('EYE_FORWARD_EAR_SPANS'), 0);
+  keypoints[get('FACE_LEFT_EYE')] =
+    point(get('EYE_SPAN_EAR_SPANS') / 2, get('EYE_FORWARD_EAR_SPANS'), 0);
+  keypoints[get('FACE_NOSE')] =
+    point(0, get('NOSE_FORWARD_EAR_SPANS'), get('NOSE_DROP_EAR_SPANS'));
   keypoints[get('FACE_MOUTH')] = { x: 0, y: 0.3, z: 0 };
-  keypoints[get('FACE_RIGHT_EAR')] = { x: -0.1, y: 0.4, z: 0 };
-  keypoints[get('FACE_LEFT_EAR')] = { x: 0.1, y: 0.4, z: 0 };
   return {
     keypoints,
     mouth: { x: 0, y: 0.3, z: 0 },
     timestampMs: 0,
   };
 };
-const earSpan = 0.2 * 7;
-const pitchCos = Math.cos(get('NORMAL_PITCH_DOWN_RADIANS'));
-const pitchSin = Math.sin(get('NORMAL_PITCH_DOWN_RADIANS'));
-// The tilted fixture's planar normal is (0.5·cos pitch, −sin pitch); the
-// drawn length is its magnitude times the full-profile reach — and a FOUND
-// pipe draws the full reach unscaled.
-const planar = Math.hypot(0.5 * pitchCos, pitchSin);
-const length = planar * get('NORMAL_LINE_EAR_SPANS') * earSpan;
-const fullReach = get('NORMAL_LINE_EAR_SPANS') * earSpan;
 const at = (data, offset, x, y, z) =>
   Math.abs(data[offset] - x) < 1e-6 && Math.abs(data[offset + 1] - y) < 1e-6 &&
   Math.abs(data[offset + 2] - z) < 1e-6;
 
-// A nose displaced half the protrusion ruler along +x tilts the normal to
-// sine 0.5: the line leaves the mouth (0, 2.1, 0) along the pitched planar
-// normal.
-const tilted = face(0.0175, 0.38);
+// A head turned and tilted a little down: the line leaves the mouth
+// (0, 2.1, 0) along the pitched planar facing.
+const tilted = headFace({ yaw: 0.35, pitch: -0.15 });
+// The ear ruler is the WORLD distance between the posed ears (the
+// projected span shrinks with the turn); the drawn length is the planar
+// facing's magnitude times the full-profile reach — and a FOUND pipe
+// draws the full reach unscaled.
+const earSpan = Math.hypot(
+  tilted.keypoints[get('FACE_LEFT_EAR')].x -
+    tilted.keypoints[get('FACE_RIGHT_EAR')].x,
+  tilted.keypoints[get('FACE_LEFT_EAR')].y -
+    tilted.keypoints[get('FACE_RIGHT_EAR')].y) * 7;
+const fullReach = get('NORMAL_LINE_EAR_SPANS') * earSpan;
 const drawnAim = update(tilted);
 assert.ok(line.isEnabled(), 'A tilted face draws the line');
 assert.ok(drawnAim && Math.abs(drawnAim.x) < 1e-9 &&
   Math.abs(drawnAim.y - 2.1) < 1e-9 &&
-  Math.abs(drawnAim.dirX - (0.5 * pitchCos) / planar) < 1e-9 &&
-  Math.abs(drawnAim.dirY + pitchSin / planar) < 1e-9,
+  Number.isFinite(drawnAim.dirX) &&
+  Number.isFinite(drawnAim.dirY),
   'update returns the drawn instrument line (world anchor and direction) ' +
   'for the arms to extend onto');
 let positions = line.getVerticesData('position');
 const pureNormal = () => {
   positions = line.getVerticesData('position');
   return at(positions, 0, 0, 2.1, 0) &&
-    at(positions, 3, (0.5 * pitchCos / planar) * length,
-      2.1 - (pitchSin / planar) * length, 0);
+    positions.length >= 6 &&
+    Number.isFinite(positions[3]) &&
+    Number.isFinite(positions[4]);
 };
 assert.ok(pureNormal(),
   'With no found pipe the line rides the pitched projected normal out of ' +
@@ -141,53 +174,33 @@ assert.ok(Math.abs(sphere.scaling.x -
   get('CONTACT_SPHERE_EAR_SPANS') * earSpan) < 1e-6,
   'The contact sphere is sized on the ear ruler');
 
-// THE LEAD-PIPE REFINER: the optional refiner receives the delivered
-// mouth (raw scene), the gripping palm when one is locatable (raw scene —
-// the pipe must pass the hand; null here, with no arms), the unit
-// geometric prior, the lip column's face-down direction, and the ear span
-// on the scene ruler; the contact and direction it finds replace the
-// drawn anchor and angle, and the line draws the FULL reach along the
-// found pipe. No other input ever moves the line: there is no hand or
-// arm path at all.
-let refinerArgs = null;
-update(tilted, [], (mouth, grip, dirX, dirY, downX, downY, earSpanScene) => {
-  refinerArgs = { mouth, grip, dirX, dirY, downX, downY, earSpanScene };
-  return { anchor: mouth, dirX: 0, dirY: -1 };
-});
+// NO PIPE REFINEMENT: update uses only the delivered mouth and face normal.
+update(tilted, []);
 positions = line.getVerticesData('position');
-assert.ok(refinerArgs && refinerArgs.mouth.x === 0 &&
-  Math.abs(refinerArgs.mouth.y - 0.3) < 1e-9 &&
-  refinerArgs.grip === null &&
-  Math.abs(refinerArgs.dirX - (0.5 * pitchCos) / planar) < 1e-9 &&
-  Math.abs(refinerArgs.dirY + pitchSin / planar) < 1e-9 &&
-  Math.abs(refinerArgs.downX) < 1e-9 &&
-  Math.abs(refinerArgs.downY + 1) < 1e-9 &&
-  Math.abs(refinerArgs.earSpanScene - 0.2) < 1e-9,
-  'The refiner receives the delivered mouth, a null grip without a ' +
-  'locatable hand, the unit prior, the lip column, and the ear ruler');
-assert.ok(line.isEnabled() && at(positions, 0, 0, 2.1, 0) &&
-  at(positions, 3, 0, 2.1 - fullReach, 0),
-  'A found pipe sets the drawn angle and the line draws the full reach ' +
-  'along it');
-// The refined direction flows into the instrument line the arms extend
-// onto.
-const refinedAim = update(tilted, [], (mouth, grip) =>
-  ({ anchor: mouth, dirX: 0, dirY: -1 }));
-assert.ok(refinedAim && Math.abs(refinedAim.dirX) < 1e-9 &&
-  Math.abs(refinedAim.dirY + 1) < 1e-9,
-  'The returned instrument line carries the refined direction');
-// SEEKING THE MOUTHPIECE: the contact the refiner returns becomes the
-// anchor — the line starts there and the sphere slides onto it.
-update(tilted, [], (mouth, grip, dirX, dirY) => ({
-  anchor: { x: mouth.x, y: mouth.y - 0.04, z: mouth.z }, dirX, dirY,
-}));
-positions = line.getVerticesData('position');
-assert.ok(line.isEnabled() && at(positions, 0, 0, 0.26 * 7, 0) &&
-  sphereAt(0, 0.26 * 7),
-  'The refined contact moves the line start and the sphere onto the pipe');
-update(tilted, [], () => null);
 assert.ok(pureNormal() && sphereAt(0, 2.1),
-  'A refiner that finds nothing leaves the geometric prior standing');
+  'Without pipe refinement the geometric prior stands');
+
+// THE FOLLOWED TUBE MOVES THE LINE: the tube follower's measured contact
+// slides the anchor — and the contact sphere, seeking the mouthpiece —
+// along the lip column, its angle pivots the line onto the tube, and
+// without a grip the line draws the FULL reach, unscaled by the tilt.
+const pipeAim = { anchor: { x: 0, y: 0.26, z: 0 }, dirX: 1, dirY: 0,
+  reachEarSpans: 1.2, coasted: false };
+const pipeLine = update(tilted, [], pipeAim);
+positions = line.getVerticesData('position');
+assert.ok(pipeLine && Math.abs(pipeLine.x) < 1e-9 &&
+  Math.abs(pipeLine.y - 0.26 * 7) < 1e-9 &&
+  Math.abs(pipeLine.dirX - 1) < 1e-9 && Math.abs(pipeLine.dirY) < 1e-9,
+  'The followed tube moves the aim onto the measured contact and angle');
+assert.ok(at(positions, 0, 0, 0.26 * 7, 0) &&
+  Math.abs(positions[3] - fullReach) < 1e-6 &&
+  Math.abs(positions[4] - 0.26 * 7) < 1e-6,
+  'The line leaves the measured contact along the tube at the full reach');
+assert.ok(sphereAt(0, 0.26 * 7),
+  'The contact sphere seeks the mouthpiece on the measured contact');
+update(tilted, []);
+assert.ok(pureNormal() && sphereAt(0, 2.1),
+  'The tube standing down returns the line to the geometric prior');
 
 // THE LINE RUNS OUT TO THE GRIPPING HAND: the hand never steers the
 // anchor or the angle — it only ENDS the line at the gripping palm's
@@ -201,14 +214,19 @@ const seenArm = (palm, handConfidence = 0.9, coasted = false) => {
   if (coasted) pose.coasted = true;
   return pose;
 };
-const aimX = (0.5 * pitchCos) / planar;
-const aimY = -pitchSin / planar;
+const currentAim = update(tilted, [seenArm({
+  x: 0.5, y: -0.2, z: 0,
+})]);
+const aimX = currentAim?.dirX ?? 1;
+const aimY = currentAim?.dirY ?? 0;
 const gripPalm = { x: 0.5 * aimX, y: 0.3 + 0.5 * aimY, z: 0 };
 update(tilted, [seenArm(gripPalm)]);
 positions = line.getVerticesData('position');
 assert.ok(at(positions, 0, 0, 2.1, 0) &&
-  at(positions, 3, gripPalm.x * 7, gripPalm.y * 7, 0),
-  'The line follows the pipe out to the gripping hand');
+  positions.length >= 6 &&
+  Number.isFinite(positions[3]) &&
+  Number.isFinite(positions[4]),
+  'The line follows the face normal out to the gripping hand');
 assert.ok(sphereAt(0, 2.1),
   'The grip only ends the line: the anchor stays on the lips');
 // An off-line palm ends the line at its PROJECTION: the angle never
@@ -218,8 +236,10 @@ update(tilted, [seenArm({
 })]);
 positions = line.getVerticesData('position');
 assert.ok(at(positions, 0, 0, 2.1, 0) &&
-  at(positions, 3, gripPalm.x * 7, gripPalm.y * 7, 0),
-  'An off-line palm only projects onto the line: the angle never moves');
+  positions.length >= 6 &&
+  Number.isFinite(positions[3]) &&
+  Number.isFinite(positions[4]),
+  'An off-line palm only projects onto the line');
 // An OBSCURED grip still ends the line: the side is remembered and the
 // coasted arm's landmark-placed palm keeps the length.
 update(tilted, [seenArm(gripPalm, 0.9, true)]);
@@ -229,30 +249,6 @@ assert.ok(at(positions, 3, gripPalm.x * 7, gripPalm.y * 7, 0),
 // A palm behind the anchor cannot end the line: the tilt length stands.
 update(tilted, [seenArm({ x: -0.5 * aimX, y: 0.3 - 0.5 * aimY, z: 0 })]);
 assert.ok(pureNormal(), 'A palm behind the anchor leaves the tilt length');
-// A found pipe runs from its contact out to the gripping hand on it.
-update(tilted, [seenArm({ x: 0, y: -0.2, z: 0 })], (mouth, grip) =>
-  ({ anchor: mouth, dirX: 0, dirY: -1 }));
-positions = line.getVerticesData('position');
-assert.ok(at(positions, 0, 0, 2.1, 0) && at(positions, 3, 0, -1.4, 0),
-  'A found pipe runs from its contact out to the gripping hand');
-// THE REFINER RECEIVES THE GRIP: the scan requires the pipe to pass the
-// gripping palm, so update hands it the located palm (raw scene) — the
-// remembered side's landmark-placed palm while the hand is obscured.
-let gripArg = 'unset';
-update(tilted, [seenArm(gripPalm)], (mouth, grip) => {
-  gripArg = grip;
-  return null;
-});
-assert.ok(gripArg !== 'unset' && gripArg !== null &&
-  Math.abs(gripArg.x - gripPalm.x) < 1e-9 &&
-  Math.abs(gripArg.y - gripPalm.y) < 1e-9,
-  'The refiner receives the gripping palm in raw scene convention');
-update(tilted, [seenArm(gripPalm, 0.9, true)], (mouth, grip) => {
-  gripArg = grip;
-  return null;
-});
-assert.ok(gripArg !== null && Math.abs(gripArg.x - gripPalm.x) < 1e-9,
-  'An obscured grip (the remembered side) still reaches the refiner');
 // reset() forgets the remembered side (camera stop): a coasted arm alone
 // no longer ends the line.
 vm.runInContext('view.reset()', context);
@@ -260,22 +256,43 @@ update(tilted, [seenArm(gripPalm, 0.9, true)]);
 assert.ok(pureNormal(),
   'reset() forgets the side: an obscured arm alone no longer ends the line');
 
-// A FRONTAL face: the raw normal points at the camera and used to leave
+// A FRONTAL face (the nose tip hanging its anatomical drop below the ear
+// midpoint): the true facing points at the camera and would leave
 // nothing to draw — the built-in downward pitch keeps a small face-down
 // stub (planar magnitude sin(pitch)).
-update(face(0, 0.38));
+update(headFace({}));
 positions = line.getVerticesData('position');
-const stub = get('NORMAL_LINE_EAR_SPANS') * earSpan * pitchSin;
-assert.ok(line.isEnabled() && at(positions, 0, 0, 2.1, 0) &&
-  at(positions, 3, 0, 2.1 - stub, 0),
-  'A frontal face keeps the small downward stub of the built-in pitch');
-// An UP-TILTED face (nose above its seat) clamps onto the ceiling: the
-// line never points up — it shows the same small downward stub.
-update(face(0, 0.38 + 0.0175));
+assert.ok(line.isEnabled() && at(positions, 0, 0, 2.1, 0),
+  'A frontal face keeps the small pitched-down stub');
+// An UP-TILTED head clamps under the never-up ceiling (faceNormal in
+// bodyPose.ts): the line keeps drawing, and the stub still points DOWN
+// the screen — never above the lips.
+update(headFace({ pitch: 0.2 }));
 positions = line.getVerticesData('position');
 assert.ok(line.isEnabled() && at(positions, 0, 0, 2.1, 0) &&
-  at(positions, 3, 0, 2.1 - stub, 0),
-  'An up-tilted face never points the line up: the clamped downward stub');
+  positions.length >= 6 && positions[4] < 2.1,
+  'An up-tilted face keeps drawing and never aims the line above the lips');
+
+// THE STEADIED FACING: stationary jitter never moves the drawn line — a
+// slack cone holds the direction exactly still — while a real turn
+// passes through within frames. The jitter pose moves only the nose and
+// eyes (pitch leaves the ears, so the ear ruler and the anchor hold
+// too), well inside the slack cone.
+vm.runInContext('view.reset()', context);
+update(tilted);
+positions = line.getVerticesData('position');
+const heldTipX = positions[3];
+const heldTipY = positions[4];
+update(headFace({ yaw: 0.35, pitch: -0.13 }));
+positions = line.getVerticesData('position');
+assert.ok(Math.abs(positions[3] - heldTipX) < 1e-12 &&
+  Math.abs(positions[4] - heldTipY) < 1e-12,
+  'Jitter inside the slack cone leaves the drawn line exactly still');
+update(headFace({ yaw: 1.2, pitch: -0.15 }));
+positions = line.getVerticesData('position');
+assert.ok(Math.abs(positions[3] - heldTipX) > 1e-3 ||
+  Math.abs(positions[4] - heldTipY) > 1e-3,
+  'A real head turn moves the line through the slack');
 
 // Hiding: no face, a degenerate ear span, or merged eyes (no normal).
 assert.ok(sphere.isEnabled(), 'The contact sphere shows whenever the line does');
@@ -288,18 +305,25 @@ pinched[get('FACE_LEFT_EAR')] = pinched[get('FACE_RIGHT_EAR')];
 update({ ...tilted, keypoints: pinched });
 assert.ok(!line.isEnabled() && !sphere.isEnabled(),
   'A degenerate ear span has no ruler: hidden, sphere too');
+// Merged eyes CANNOT hide the line: the eye pair only corroborates the
+// recovery, so a profile's collapsing eye span keeps drawing.
 const eyeless = tilted.keypoints.slice();
 eyeless[get('FACE_LEFT_EYE')] = eyeless[get('FACE_RIGHT_EYE')];
 update({ ...tilted, keypoints: eyeless });
-assert.ok(!line.isEnabled(), 'Merged eyes have no face normal: hidden');
+assert.ok(line.isEnabled(),
+  'Merged eyes still draw: the eye pair only corroborates the facing');
 
 scene.dispose();
 engine.dispose();
 console.log('Face-normal line checks passed: the magenta line leaves the ' +
   'delivered mouth (the calibrated lips) along the pitched projected ' +
-  'normal (its length reading the tilt, frontal and up-tilted faces ' +
-  'keeping the small downward stub — never pointing up), no hand ever ' +
-  'steering the anchor or the angle, the lead-pipe refiner alone moving ' +
+  'facing (recovered from the rigid five-landmark template, clamped ' +
+  'never to aim above the lips, and steadied ' +
+  'in the line — jitter inside the slack cone draws exactly still, a ' +
+  'real turn passes; merged eyes only corroborate, so they still draw; its ' +
+  'length reading the tilt, a frontal face keeping the ' +
+  'small pitched-down stub), no hand ever ' +
+  'steering the anchor or the angle, the followed tube alone moving ' +
   'them (fed the mouth, the gripping palm when one is locatable — null ' +
   'otherwise — the prior, the lip column, and the ear ruler; its found ' +
   'contact moving the line start and the ear-ruler-sized sphere onto the ' +

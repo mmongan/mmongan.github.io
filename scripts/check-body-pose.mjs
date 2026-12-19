@@ -270,100 +270,201 @@ coasted = gated(3100 + 700 + 100000 + 601, false);
 assert.equal(coasted.length, 0,
   'Only moving time counts toward release: 100 + 601 ms passes the window');
 
-// THE FACE NORMAL: where the face points — estimated from the NOSE TIP'S
-// DISPLACEMENT off its in-plane seat (the canonical drop below the eye
-// midpoint toward the nose), scaled by the canonical protrusion, in
-// aspect-corrected scene axes, z negative toward the camera — the whole
-// unit direction then PITCHED DOWN toward face-down by the fixed
-// NORMAL_PITCH_DOWN_RADIANS (head-relative, so the pitch rides every turn)
-// and clamped under the CEILING: never pointing up, always at least the
-// fixed pitch below the horizontal.
+// THE FACING DIRECTION: recovered from the RIGID HEAD GEOMETRY of five
+// landmarks under weak perspective — the eye pair runs parallel to the
+// ear axis (both corroborate the lateral column), and the nose tip
+// (forward of the ear axis and BELOW it: the anatomical drop is part of
+// the template, never read as head pitch) and the eye midpoint (forward
+// on the level) both stand on the perpendicular plane through the ear
+// midpoint, so the fused lateral axis and forward probe are scaled
+// rotation columns and the pose solve returns the true image scale. The
+// delivered facing is the recovered probe rotated about the recovered
+// ear axis so it sits exactly NORMAL_PITCH_DOWN_RADIANS below the TRUE
+// (level) facing — then clamped under the NEVER-UP CEILING: that same
+// angle below the screen horizontal, the horizontal pointing and unit
+// length kept (a webcam above the face reads a neutral head as tilted
+// up, and an above-level facing flips the drawn line). The synthetic
+// heads below are true 3D poses on the module's own template and must be
+// recovered EXACTLY — any yaw, pitch, and roll — through that same
+// delivery.
 const normalOf = get('faceNormal');
-const NORMAL_DROP = get('NOSE_SEAT_DROP_EYE_SPANS');
-const NORMAL_PROTRUSION = get('NOSE_PROTRUSION_EYE_SPANS');
+const NOSE_FORWARD = get('NOSE_FORWARD_EAR_SPANS');
+const NOSE_DROP = get('NOSE_DROP_EAR_SPANS');
+const EYE_SPAN = get('EYE_SPAN_EAR_SPANS');
+const EYE_FORWARD = get('EYE_FORWARD_EAR_SPANS');
 const PITCH = get('NORMAL_PITCH_DOWN_RADIANS');
 assert.ok(Math.abs(PITCH - 15 * Math.PI / 180) < 1e-12,
   'The built-in downward pitch is 15 degrees: a horn hangs well below ' +
-  'the face-plane normal');
-const pitchCos = Math.cos(PITCH);
-const pitchSin = Math.sin(PITCH);
-// Eyes 0.1 apart at y 0.45: the nose seat sits at (0, 0.45 − DROP × 0.1)
-// and the protrusion ruler is PROTRUSION × 0.1.
-const normalSeatY = 0.45 - NORMAL_DROP * 0.1;
-const normalPose = (nose, eyes = null) => {
-  const keypoints = [];
-  keypoints[get('FACE_RIGHT_EYE')] = eyes?.[0] ?? { x: -0.05, y: 0.45, z: 0 };
-  keypoints[get('FACE_LEFT_EYE')] = eyes?.[1] ?? { x: 0.05, y: 0.45, z: 0 };
-  keypoints[get('FACE_NOSE')] = nose;
-  keypoints[get('FACE_MOUTH')] = { x: 0, y: 0.3, z: 0 };
-  keypoints[get('FACE_RIGHT_EAR')] = { x: -0.1, y: 0.4, z: 0 };
-  keypoints[get('FACE_LEFT_EAR')] = { x: 0.1, y: 0.4, z: 0 };
-  return {
-    keypoints,
-    mouth: { x: 0, y: 0.3, z: 0 },
-    timestampMs: 0,
-  };
-};
-const normalFace = (nose, aspect = 1, eyes = null) =>
-  normalOf(normalPose(nose, eyes), aspect);
-const halfTiltZ = -Math.sqrt(0.75);
-let normal = normalFace({ x: 0, y: normalSeatY, z: 0 });
-assert.ok(normal && Math.abs(normal.x) < 1e-9 &&
-  Math.abs(normal.y + pitchSin) < 1e-9 && Math.abs(normal.z + pitchCos) < 1e-9,
-  'A nose ON its seat is a frontal face: the normal points at the camera, ' +
-  'carrying only the built-in downward pitch');
-normal = normalFace({ x: NORMAL_PROTRUSION * 0.1 / 2, y: normalSeatY, z: 0 });
-assert.ok(normal && Math.abs(normal.x - 0.5 * pitchCos) < 1e-9 &&
-  Math.abs(normal.y + pitchSin) < 1e-9 &&
-  Math.abs(normal.z - halfTiltZ * pitchCos) < 1e-9,
-  'A nose displaced half the protrusion tilts the normal to its sine, the ' +
-  'pitch riding face-down');
-assert.ok(Math.abs(Math.hypot(normal.x, normal.y, normal.z) - 1) < 1e-9,
-  'The pitched normal stays unit length');
-normal = normalFace({ x: -NORMAL_PROTRUSION * 0.1 / 2, y: normalSeatY, z: 0 });
-assert.ok(normal && Math.abs(normal.x + 0.5 * pitchCos) < 1e-9,
-  'The normal points the way the nose displaces: a turn the other way flips it');
-// A head pitched down displaces the nose ALONG face-down: the fixed pitch
-// is coplanar with the tilt and simply adds to its angle (30° + 15°).
-normal = normalFace(
-  { x: 0, y: normalSeatY - NORMAL_PROTRUSION * 0.1 / 2, z: 0 });
-assert.ok(normal && Math.abs(normal.x) < 1e-9 &&
-  Math.abs(normal.y + Math.sin(Math.PI / 6 + PITCH)) < 1e-9 &&
-  Math.abs(normal.z + Math.cos(Math.PI / 6 + PITCH)) < 1e-9,
-  'A pitched-down head points the normal down the image, the fixed pitch ' +
-  'adding to the tilt');
-// THE CEILING: the normal never points up — a head read as tilted UP (the
-// nose displaced against face-down) is clamped to the fixed pitch below
-// the horizontal, keeping its horizontal pointing and unit length.
-normal = normalFace(
-  { x: 0, y: normalSeatY + NORMAL_PROTRUSION * 0.1 / 2, z: 0 });
-assert.ok(normal && Math.abs(normal.x) < 1e-9 &&
-  Math.abs(normal.y + pitchSin) < 1e-9 && Math.abs(normal.z + pitchCos) < 1e-9,
-  'An up-tilted head clamps onto the ceiling: a little down, never up');
-normal = normalFace({
-  x: NORMAL_PROTRUSION * 0.1 / 2,
-  y: normalSeatY + NORMAL_PROTRUSION * 0.1 / 2, z: 0,
+  'the true facing');
+assert.ok(NOSE_DROP > 0.15 && NOSE_DROP < 0.4,
+  'The template hangs the nose tip well below the ear axis: a level head ' +
+  'shows the tip under the tragion line, and reading that anatomical ' +
+  'drop as head pitch was the old downward bias');
+const cross3 = (a, b) => ({
+  x: a.y * b.z - a.z * b.y,
+  y: a.z * b.x - a.x * b.z,
+  z: a.x * b.y - a.y * b.x,
 });
-assert.ok(normal && normal.x > 0.5 && Math.abs(normal.y + pitchSin) < 1e-9 &&
-  normal.z < 0 &&
-  Math.abs(Math.hypot(normal.x, normal.y, normal.z) - 1) < 1e-9,
-  'A turned, up-tilted head keeps its horizontal pointing on the ceiling, ' +
-  'unit length');
-normal = normalFace({ x: NORMAL_PROTRUSION * 0.1 * 2, y: normalSeatY, z: 0 });
-assert.ok(normal && Math.abs(normal.x - pitchCos) < 1e-9 &&
-  Math.abs(normal.y + pitchSin) < 1e-9 && Math.abs(normal.z) < 1e-9,
-  'A displacement past the protrusion clamps the normal into the image ' +
-  'plane, the pitch swinging it toward face-down');
-normal = normalFace(
-  { x: NORMAL_PROTRUSION * 0.1 / 2, y: 0.45 - NORMAL_DROP * 0.2, z: 0 }, 2);
-assert.ok(normal && Math.abs(normal.x - 0.5 * pitchCos) < 1e-9 &&
-  Math.abs(normal.z - halfTiltZ * pitchCos) < 1e-9,
-  'The normal is aspect-corrected: a wider video, the same face, the same tilt');
-assert.equal(normalFace({ x: 0, y: normalSeatY, z: 0 }, 1,
-  [{ x: 0.05, y: 0.45, z: 0 }, { x: 0.05, y: 0.45, z: 0 }]), null,
-  'Merged eyes have no face plane: null');
-assert.equal(normalFace({ x: 0.2, y: 0.45, z: 0 }), null,
-  'A nose on the eye line cannot orient the plane: null');
+const mix3 = (a, b, ca, cb) => ({
+  x: a.x * ca + b.x * cb,
+  y: a.y * ca + b.y * cb,
+  z: a.z * ca + b.z * cb,
+});
+// A true 3D head on the module's template: the facing F and the ear axis
+// E composed yaw (about the vertical), then pitch (about E — positive
+// tilts up), then roll (about F), the anatomical head-down D closing the
+// frame; the ears sit at centre ± span/2 along E, the nose
+// span·NOSE_FORWARD along F and span·NOSE_DROP along D, and the eyes
+// ± span·EYE_SPAN/2 along E at span·EYE_FORWARD along F — projected
+// orthographically (z dropped, the aspect divided back out of raw
+// scene x).
+const headAxes = ({ yaw = 0, pitch = 0, roll = 0 }) => {
+  let F = { x: Math.sin(yaw), y: 0, z: -Math.cos(yaw) };
+  let E = { x: Math.cos(yaw), y: 0, z: Math.sin(yaw) };
+  F = mix3(F, cross3(E, F), Math.cos(pitch), Math.sin(pitch));
+  E = mix3(E, cross3(F, E), Math.cos(roll), Math.sin(roll));
+  return { F, E };
+};
+const headFace = (pose, {
+  span = 0.2, centre = { x: 0, y: 0.4 }, aspect = 1,
+  swapSides = false, eyes = true,
+} = {}) => {
+  const { F, E } = headAxes(pose);
+  const D = cross3(F, E);
+  const project = (x, y) => ({ x: x / aspect, y, z: 0 });
+  const point = (lateral, forward, drop) => project(
+    centre.x + (E.x * lateral + F.x * forward + D.x * drop) * span,
+    centre.y + (E.y * lateral + F.y * forward + D.y * drop) * span);
+  const keypoints = [];
+  const earR = point(-0.5, 0, 0);
+  const earL = point(0.5, 0, 0);
+  keypoints[get('FACE_RIGHT_EAR')] = swapSides ? earL : earR;
+  keypoints[get('FACE_LEFT_EAR')] = swapSides ? earR : earL;
+  keypoints[get('FACE_NOSE')] = point(0, NOSE_FORWARD, NOSE_DROP);
+  if (eyes) {
+    const eyeR = point(-EYE_SPAN / 2, EYE_FORWARD, 0);
+    const eyeL = point(EYE_SPAN / 2, EYE_FORWARD, 0);
+    keypoints[get('FACE_RIGHT_EYE')] = swapSides ? eyeL : eyeR;
+    keypoints[get('FACE_LEFT_EYE')] = swapSides ? eyeR : eyeL;
+  }
+  keypoints[get('FACE_MOUTH')] = project(centre.x, centre.y - 0.1);
+  return { keypoints, mouth: keypoints[get('FACE_MOUTH')], timestampMs: 0 };
+};
+// The truth the module must recover: the facing pitched toward the chin
+// about the ear axis, the head-down sense oriented to project downward
+// on screen — then held under the never-up ceiling, the horizontal
+// pointing and unit length kept.
+const expectedNormal = pose => {
+  const { F, E } = headAxes(pose);
+  let down = cross3(E, F);
+  if (down.y > 0) down = { x: -down.x, y: -down.y, z: -down.z };
+  const n = mix3(F, down, Math.cos(PITCH), Math.sin(PITCH));
+  const ceilingY = -Math.sin(PITCH);
+  if (n.y <= ceilingY) return n;
+  const level = Math.hypot(n.x, n.z);
+  const reach = Math.cos(PITCH);
+  return level > 1e-9
+    ? { x: (n.x / level) * reach, y: ceilingY, z: (n.z / level) * reach }
+    : { x: 0, y: ceilingY, z: -reach };
+};
+const normalNear = (normal, want, tolerance = 1e-9) => Boolean(normal) &&
+  Math.abs(normal.x - want.x) < tolerance &&
+  Math.abs(normal.y - want.y) < tolerance &&
+  Math.abs(normal.z - want.z) < tolerance &&
+  Math.abs(Math.hypot(normal.x, normal.y, normal.z) - 1) < 1e-9;
+
+let normal = normalOf(headFace({}), 1);
+assert.ok(normalNear(normal,
+  { x: 0, y: -Math.sin(PITCH), z: -Math.cos(PITCH) }),
+  'A frontal face points at the camera less the built-in pitch: the ' +
+  'planar part keeps the small face-down stub');
+for (const pose of [
+  { yaw: 0.5 },
+  { yaw: -0.5 },
+  { pitch: -0.35 },
+  { pitch: 0.2 },
+  { yaw: 0.6, pitch: -0.25 },
+  { yaw: -0.6, pitch: -0.25, roll: 0.4 },
+  { yaw: 0.3, pitch: 0.15, roll: -0.3 },
+]) {
+  normal = normalOf(headFace(pose), 1);
+  assert.ok(normalNear(normal, expectedNormal(pose)),
+    `A true head pose is recovered exactly: ${JSON.stringify(pose)}`);
+}
+// THE NEVER-UP CEILING: a head read as strongly tilted up (a webcam above
+// the face does this to a neutral head) still delivers a facing exactly
+// the built-in pitch below the screen horizontal, its horizontal pointing
+// and unit length kept — the drawn line and the valve window never aim
+// above level.
+for (const pose of [{ pitch: 0.6 }, { yaw: 0.4, pitch: 0.5 }]) {
+  normal = normalOf(headFace(pose), 1);
+  assert.ok(normalNear(normal, expectedNormal(pose)) &&
+    Math.abs(normal.y + Math.sin(PITCH)) < 1e-9,
+    `An up-tilted head clamps under the ceiling: ${JSON.stringify(pose)}`);
+}
+// FULL PROFILE: the ear pair and the eye pair both collapse in the image
+// (the lateral axis runs along the camera) — and the facing survives at
+// full planar magnitude: the forward probes are fully in the image.
+normal = normalOf(headFace({ yaw: Math.PI / 2 }), 1);
+assert.ok(normalNear(normal, expectedNormal({ yaw: Math.PI / 2 })) &&
+  Math.abs(Math.hypot(normal.x, normal.y) - 1) < 1e-9,
+  'A full profile keeps its facing at full foreshortening');
+assert.equal(
+  normalOf(headFace({ yaw: 0.6, pitch: -0.25 }, { eyes: false }), 1), null,
+  'A missing eye landmark has no facing: null');
+assert.ok(normalNear(
+  normalOf(headFace({ yaw: 0.5, pitch: -0.2 }, { swapSides: true }), 1),
+  expectedNormal({ yaw: 0.5, pitch: -0.2 })),
+  'The side order (both pairs swapped together) cannot matter');
+assert.ok(normalNear(
+  normalOf(headFace({ yaw: 0.5, pitch: -0.2 }, { aspect: 2 }), 2),
+  expectedNormal({ yaw: 0.5, pitch: -0.2 })),
+  'The recovery is aspect-corrected: a wider video, the same head');
+assert.ok(normalNear(
+  normalOf(headFace({ yaw: 0.5, pitch: -0.2 },
+    { span: 0.08, centre: { x: 0.2, y: 0.1 } }), 1),
+  expectedNormal({ yaw: 0.5, pitch: -0.2 })),
+  'The recovery is scale- and translation-invariant: only the landmark ' +
+  'shape counts');
+const collapsedPoint = { x: 0.1, y: 0.4, z: 0 };
+const collapsedKeypoints = [];
+collapsedKeypoints[get('FACE_RIGHT_EAR')] = collapsedPoint;
+collapsedKeypoints[get('FACE_LEFT_EAR')] = collapsedPoint;
+collapsedKeypoints[get('FACE_RIGHT_EYE')] = collapsedPoint;
+collapsedKeypoints[get('FACE_LEFT_EYE')] = collapsedPoint;
+collapsedKeypoints[get('FACE_NOSE')] = collapsedPoint;
+assert.equal(normalOf({
+  keypoints: collapsedKeypoints, mouth: collapsedPoint, timestampMs: 0,
+}, 1), null, 'A face collapsed to a point has no facing: null');
+assert.equal(normalOf({
+  keypoints: [], mouth: collapsedPoint, timestampMs: 0,
+}, 1), null, 'Missing landmarks: null');
+
+// THE ARM INTERSECTION: the crossing of the two extended forearm lines,
+// from ArmPose scene points alone.
+const armIntersectionOf = get('armIntersectionPoint');
+const armsAtIntersection = [
+  {
+    side: 'left',
+    shoulder: { x: -0.5, y: -0.3, z: 0 },
+    elbow: { x: -0.4, y: -0.2, z: 0 },
+    palm: { x: 0.4, y: 0.2, z: 0 },
+    wristSeen: true,
+    timestampMs: 0,
+  },
+  {
+    side: 'right',
+    shoulder: { x: 0.5, y: -0.3, z: 0 },
+    elbow: { x: 0.4, y: -0.2, z: 0 },
+    palm: { x: -0.4, y: 0.2, z: 0 },
+    wristSeen: true,
+    timestampMs: 0,
+  },
+];
+const armCross = armIntersectionOf(armsAtIntersection);
+assert.ok(armCross && Math.abs(armCross.x) < 1e-9 &&
+  Math.abs(armCross.y) < 1e-9,
+  'The left and right forearms meet at their intersection');
 
 // THE AIM HAND: the gripping hand at the instrument's far end (the valve
 // crop centres on it) — among hands SEEN this frame (never coasted, never
@@ -525,11 +626,14 @@ assert.equal(candidatesOf(
 
 console.log('Body pose checks passed: mirrored y-up self-inverse conversion, the ' +
   'timestamp-keyed point and arm smoothers with gap reset and per-side state, ' +
-  'the face normal (frontal at the camera, tilting and ' +
-  'flipping with the nose displacement, clamped planar, aspect-corrected, ' +
-  'degenerate faces null, the whole unit direction pitched down toward ' +
-  'face-down by the fixed 15 degrees and clamped under the ceiling — an ' +
-  'up-tilted head reads a little down, never up), the aim hand (the closest seen palm ' +
+  'the facing direction (true 3D head poses recovered exactly from the ' +
+  'rigid five-landmark template — the nose tip below the ear axis, the ' +
+  'eye pair corroborating both columns — any yaw, pitch, and roll, full ' +
+  'profile included, side order, aspect, scale, and translation ' +
+  'immaterial, a collapsed face or missing landmark null — the delivered ' +
+  'direction sitting the fixed 15 degrees below the true facing about ' +
+  'the recovered ear axis and clamped under the never-up ceiling that ' +
+  'same angle below the screen horizontal), the aim hand (the closest seen palm ' +
   'wins over a higher-scoring farther one; coasted, zero, and unscored ' +
   'hands never qualify; a hand within a foot of the face — on the ear ' +
   'ruler — never qualifies and never blocks a farther hand; no ear ruler, ' +
